@@ -1,0 +1,6 @@
+{
+  "name": "ZunoWave",
+  "description": "Multi-agent AI content production platform uniting project management, research, strategy, script studio, video studio, audio studio, asset library, review & approval, publishing, analytics, team, billing, and security.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
