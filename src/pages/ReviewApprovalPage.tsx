@@ -1,21 +1,104 @@
-import React, { useState } from 'react';
-import { useApp } from '../context/AppContext';
+import React, { useMemo, useState } from 'react';
+import { type ReviewStatus, useApp } from '../context/AppContext';
 import { IMAGES } from '../data/seedData';
+import {
+  useAddReviewCommentMutation,
+  useApprovalDecisionMutation,
+  useProjectApprovalQuery,
+  useProjectsQuery,
+} from '../hooks/useDomainQueries';
 import { ImageWithFallback } from '../components/ImageWithFallback';
+import { QualityIntelligencePanel } from '../components/QualityIntelligencePanel';
 
 type PreviewTab = 'video' | 'script' | 'audio';
 
 export const ReviewApprovalPage: React.FC = () => {
   const {
+    activeWorkspaceUuid,
+    selectedProjectId,
     qaChecks,
     autoFixQaCheck,
-    reviewComments,
-    addReviewComment,
-    reviewStatus,
-    setReviewDecision,
+    reviewComments: localComments,
+    addReviewComment: addLocalComment,
+    reviewStatus: localReviewStatus,
+    setReviewDecision: setLocalReviewDecision,
     scriptScenes,
     setRoute,
+    pushToast,
   } = useApp();
+
+  const projectsQuery = useProjectsQuery(activeWorkspaceUuid);
+  const activeProjectId = useMemo(() => {
+    if (!activeWorkspaceUuid) return null;
+    const list = projectsQuery.data?.projects ?? [];
+    if (list.length === 0) return null;
+    return list.find((p) => p.id === selectedProjectId)?.id ?? list[0].id;
+  }, [activeWorkspaceUuid, projectsQuery.data?.projects, selectedProjectId]);
+
+  const approvalQuery = useProjectApprovalQuery(activeWorkspaceUuid, activeProjectId);
+  const addCommentMutation = useAddReviewCommentMutation(activeWorkspaceUuid, activeProjectId);
+  const decisionMutation = useApprovalDecisionMutation(activeWorkspaceUuid, activeProjectId);
+
+  const approval = approvalQuery.data?.approval;
+
+  const reviewStatus: ReviewStatus = useMemo(() => {
+    if (!activeWorkspaceUuid || !approval) return localReviewStatus;
+    const st = approval.status;
+    if (st === 'APPROVED') return 'approved';
+    if (st === 'CHANGES_REQUESTED') return 'changes_requested';
+    if (st === 'REJECTED') return 'rejected';
+    return 'pending';
+  }, [activeWorkspaceUuid, approval, localReviewStatus]);
+
+  const reviewComments = useMemo(() => {
+    if (!activeWorkspaceUuid || !approval) return localComments;
+    return approval.comments.map((c) => ({
+      id: c.id,
+      author: 'Workspace Reviewer',
+      timestamp: c.timecode,
+      text: c.body,
+      tone: 'user' as const,
+    }));
+  }, [activeWorkspaceUuid, approval, localComments]);
+
+  const addReviewComment = (text: string, timestamp = '02:14') => {
+    if (activeWorkspaceUuid && activeProjectId) {
+      addCommentMutation.mutate(
+        { timecode: timestamp, body: text.trim() },
+        {
+          onSuccess: () => pushToast('Review comment saved', 'success'),
+          onError: (err) =>
+            pushToast(err instanceof Error ? err.message : 'Failed to post comment.', 'error'),
+        }
+      );
+      return;
+    }
+    addLocalComment(text, timestamp);
+  };
+
+  const setReviewDecision = (status: ReviewStatus) => {
+    if (activeWorkspaceUuid && activeProjectId) {
+      const apiStatus =
+        status === 'approved'
+          ? 'APPROVED'
+          : status === 'rejected'
+            ? 'REJECTED'
+            : 'CHANGES_REQUESTED';
+      decisionMutation.mutate(
+        { status: apiStatus },
+        {
+          onSuccess: () => pushToast(`Approval decision saved: ${apiStatus}`, 'success'),
+          onError: (err) =>
+            pushToast(
+              err instanceof Error ? err.message : 'Insufficient permissions for sign-off.',
+              'error'
+            ),
+        }
+      );
+      return;
+    }
+    setLocalReviewDecision(status);
+  };
 
   const [tab, setTab] = useState<PreviewTab>('video');
   const [commentText, setCommentText] = useState('');
@@ -325,6 +408,8 @@ export const ReviewApprovalPage: React.FC = () => {
           </div>
         </aside>
       </div>
+
+      <QualityIntelligencePanel projectId={activeProjectId} />
     </div>
   );
 };

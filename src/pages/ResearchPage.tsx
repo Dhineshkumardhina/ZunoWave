@@ -2,21 +2,75 @@ import React, { useMemo, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { aiService } from '../services/aiService';
 import { mockResearchProvider } from '../services/mockAiProviders';
-import { Button, StatusBadge } from '../components/ui';
+import {
+  useConvertFindingMutation,
+  useCreateResearchFindingMutation,
+  useResearchFindingsQuery,
+  useToggleSaveFindingMutation,
+} from '../hooks/useDomainQueries';
+import { Button, LoadingState, StatusBadge } from '../components/ui';
 
 type ResearchTab = 'discovery' | 'saved' | 'audit' | 'keywords' | 'history';
 
 export const ResearchPage: React.FC = () => {
   const {
-    researchFindings,
+    activeWorkspaceUuid,
+    researchFindings: localFindings,
     addResearchFindings,
-    toggleSaveResearchFinding,
-    convertFindingToStrategy,
+    toggleSaveResearchFinding: toggleLocalSave,
+    convertFindingToStrategy: convertLocalFinding,
     researchChat,
     addResearchChatMessage,
     setRoute,
     pushToast,
   } = useApp();
+
+  const findingsQuery = useResearchFindingsQuery(activeWorkspaceUuid);
+  const createFindingMutation = useCreateResearchFindingMutation(activeWorkspaceUuid);
+  const toggleSaveMutation = useToggleSaveFindingMutation(activeWorkspaceUuid);
+  const convertFindingMutation = useConvertFindingMutation(activeWorkspaceUuid);
+
+  const researchFindings = useMemo(() => {
+    if (!activeWorkspaceUuid) return localFindings;
+    return (findingsQuery.data?.findings ?? []).map((f) => ({
+      id: f.id,
+      topic: f.topic,
+      angle: f.angle,
+      trendScore: f.trendScore,
+      relevance: f.relevance,
+      competition: f.competition,
+      platform: f.platform ?? undefined,
+      audience: f.audience ?? undefined,
+      source: (f.source === 'gemini' ? 'gemini' : 'seed') as 'seed' | 'gemini' | 'mock',
+      saved: f.saved,
+      converted: f.converted,
+    }));
+  }, [activeWorkspaceUuid, findingsQuery.data?.findings, localFindings]);
+
+  const toggleSaveResearchFinding = (id: string) => {
+    if (activeWorkspaceUuid) {
+      const target = researchFindings.find((f) => f.id === id);
+      if (!target) return;
+      toggleSaveMutation.mutate(
+        { findingId: id, saved: !target.saved },
+        { onSuccess: () => pushToast('Updated saved research list', 'info') }
+      );
+      return;
+    }
+    toggleLocalSave(id);
+  };
+
+  const convertFindingToStrategy = (id: string) => {
+    if (activeWorkspaceUuid) {
+      convertFindingMutation.mutate(id, {
+        onSuccess: () => pushToast('Converted finding to Strategy Calendar', 'success'),
+        onError: (err) =>
+          pushToast(err instanceof Error ? err.message : 'Conversion failed.', 'error'),
+      });
+      return;
+    }
+    convertLocalFinding(id);
+  };
 
   const [activeTab, setActiveTab] = useState<ResearchTab>('discovery');
   const [prompt, setPrompt] = useState('');
@@ -46,14 +100,47 @@ export const ResearchPage: React.FC = () => {
     try {
       if (useMockMode) {
         const mockResults = mockResearchProvider.generate(query, audience, platform);
-        addResearchFindings(mockResults);
-        setPrompt('');
-        pushToast(`Added ${mockResults.length} MOCK preview findings (not live research)`, 'info');
+        if (activeWorkspaceUuid) {
+          for (const item of mockResults.slice(0, 1)) {
+            await createFindingMutation.mutateAsync({
+              topic: item.topic,
+              angle: item.angle,
+              trendScore: item.trendScore,
+              relevance: item.relevance,
+              competition: item.competition,
+              platform,
+              audience,
+              source: 'manual',
+            });
+          }
+          setPrompt('');
+          pushToast('Saved research finding to workspace database', 'success');
+        } else {
+          addResearchFindings(mockResults);
+          setPrompt('');
+          pushToast(`Added ${mockResults.length} MOCK preview findings (not live research)`, 'info');
+        }
       } else {
         const findings = await aiService.discoverOpportunities(
-          `${query} (Target audience: ${audience}; Platform: ${platform})`
+          `${query} (Target audience: ${audience}; Platform: ${platform})`,
+          activeWorkspaceUuid ?? undefined
         );
-        addResearchFindings(findings.map((f) => ({ ...f, audience, platform, source: 'gemini' })));
+        if (activeWorkspaceUuid) {
+          for (const f of findings) {
+            await createFindingMutation.mutateAsync({
+              topic: f.topic,
+              angle: f.angle,
+              trendScore: f.trendScore,
+              relevance: f.relevance,
+              competition: f.competition,
+              platform,
+              audience,
+              source: 'gemini',
+            });
+          }
+        } else {
+          addResearchFindings(findings.map((f) => ({ ...f, audience, platform, source: 'gemini' })));
+        }
         setPrompt('');
         pushToast(`Added ${findings.length} Gemini research opportunities`, 'success');
       }
@@ -85,7 +172,11 @@ export const ResearchPage: React.FC = () => {
         const reply = mockResearchProvider.reply(message);
         addResearchChatMessage('agent', reply, 'mock');
       } else {
-        const reply = await aiService.sendResearchChat(message, updatedHistory);
+        const reply = await aiService.sendResearchChat(
+          message,
+          updatedHistory,
+          activeWorkspaceUuid ?? undefined
+        );
         addResearchChatMessage('agent', reply, 'gemini');
       }
     } catch (err) {
@@ -219,6 +310,9 @@ export const ResearchPage: React.FC = () => {
           </form>
 
           {/* Opportunities Table */}
+          {activeWorkspaceUuid && findingsQuery.isLoading ? (
+            <LoadingState label="Loading research findings…" />
+          ) : (
           <div className="rounded-2xl bg-light-surface-container-lowest border border-light-outline-variant/60 overflow-hidden">
             <div className="px-5 py-3.5 border-b border-light-surface-variant flex items-center justify-between">
               <h2 className="font-headline text-[17px] text-light-on-surface">
@@ -309,6 +403,7 @@ export const ResearchPage: React.FC = () => {
               </table>
             </div>
           </div>
+          )}
         </div>
 
         {/* Right Chat Panel */}

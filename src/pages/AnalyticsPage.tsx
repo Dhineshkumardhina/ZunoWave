@@ -1,81 +1,126 @@
-import React, { useMemo, useState } from 'react';
-import { INITIAL_CAMPAIGN_METRICS } from '../data/seedData';
+import React, { useCallback, useEffect, useState } from 'react';
+import { useApp } from '../context/AppContext';
+import {
+  analyticsApi,
+  type AnalyticsConnectionItem,
+  type AnalyticsPeriod,
+  type AnalyticsProviderSpec,
+  type AnalyticsRecommendationItem,
+  type AudienceOverviewResponse,
+  type ContentCohortsResponse,
+  type ExperimentItem,
+  type PerformanceOverviewResponse,
+} from '../services/analyticsApi';
+import { AnalyticsOverviewTab } from '../components/analytics/AnalyticsOverviewTab';
+import { AnalyticsReportingTab } from '../components/analytics/AnalyticsReportingTab';
+import { AudienceIntelligenceTab } from '../components/analytics/AudienceIntelligenceTab';
+import { OptimizationAndExperimentsTab } from '../components/analytics/OptimizationAndExperimentsTab';
+import { Button, EmptyState, LoadingState, Select, Tabs } from '../components/ui';
 
-type RangeKey = '7d' | '30d' | '90d';
-type PlatformKey = 'All Platforms' | 'YouTube' | 'Instagram' | 'LinkedIn';
-
-const RANGE_DATA: Record<
-  RangeKey,
-  { views: string; engagement: string; watchTime: string; growth: string; points: number[] }
-> = {
-  '7d': {
-    views: '342,800',
-    engagement: '7.12%',
-    watchTime: '9,140 hrs',
-    growth: '42,600',
-    points: [18, 28, 35, 32, 48, 56, 72],
-  },
-  '30d': {
-    views: '1,482,900',
-    engagement: '6.84%',
-    watchTime: '38,410 hrs',
-    growth: '184,200',
-    points: [24, 34, 42, 55, 51, 70, 88],
-  },
-  '90d': {
-    views: '4,120,400',
-    engagement: '6.41%',
-    watchTime: '112,850 hrs',
-    growth: '496,300',
-    points: [20, 38, 46, 60, 74, 82, 94],
-  },
-};
+type AnalyticsTabId = 'overview' | 'audience' | 'optimization' | 'reporting';
 
 export const AnalyticsPage: React.FC = () => {
-  const [range, setRange] = useState<RangeKey>('30d');
-  const [platform, setPlatform] = useState<PlatformKey>('All Platforms');
+  const { activeWorkspaceUuid, setRoute, pushToast } = useApp();
 
-  const stats = RANGE_DATA[range];
+  const [activeTab, setActiveTab] = useState<AnalyticsTabId>('overview');
+  const [period, setPeriod] = useState<AnalyticsPeriod>('30d');
+  const [platform, setPlatform] = useState<string>('ALL');
+  const [timeZone, setTimeZone] = useState<string>(
+    Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+  );
 
-  const polylinePoints = useMemo(() => {
-    const w = 640;
-    const h = 210;
-    const padX = 20;
-    const padY = 20;
-    return stats.points
-      .map((val, idx) => {
-        const x = padX + (idx / (stats.points.length - 1)) * (w - padX * 2);
-        const y = h - padY - (val / 100) * (h - padY * 2);
-        return `${x},${y}`;
-      })
-      .join(' ');
-  }, [stats.points]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  const areaPoints = useMemo(() => {
-    return `20,190 ${polylinePoints} 620,190`;
-  }, [polylinePoints]);
+  const [providers, setProviders] = useState<AnalyticsProviderSpec[]>([]);
+  const [connections, setConnections] = useState<AnalyticsConnectionItem[]>([]);
+  const [overview, setOverview] = useState<PerformanceOverviewResponse | null>(null);
+  const [cohorts, setCohorts] = useState<ContentCohortsResponse | null>(null);
+  const [audience, setAudience] = useState<AudienceOverviewResponse | null>(null);
+  const [recommendations, setRecommendations] = useState<AnalyticsRecommendationItem[]>([]);
+  const [experiments, setExperiments] = useState<ExperimentItem[]>([]);
+  const [snapshots, setSnapshots] = useState<
+    Awaited<ReturnType<typeof analyticsApi.getContentSnapshots>>['snapshots']
+  >([]);
+
+  const loadAnalyticsData = useCallback(async () => {
+    if (!activeWorkspaceUuid) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const [provRes, connRes, ovRes, cohRes, audRes, recRes, expRes, snapRes] =
+        await Promise.all([
+          analyticsApi.listProviders(activeWorkspaceUuid),
+          analyticsApi.listConnections(activeWorkspaceUuid),
+          analyticsApi.getPerformanceOverview(activeWorkspaceUuid, period, platform, timeZone),
+          analyticsApi.getContentCohorts(activeWorkspaceUuid, period, timeZone),
+          analyticsApi.getAudienceOverview(activeWorkspaceUuid),
+          analyticsApi.listRecommendations(activeWorkspaceUuid),
+          analyticsApi.listExperiments(activeWorkspaceUuid),
+          analyticsApi.getContentSnapshots(activeWorkspaceUuid),
+        ]);
+
+      setProviders(provRes.providers);
+      setConnections(connRes.connections);
+      setOverview(ovRes);
+      setCohorts(cohRes);
+      setAudience(audRes);
+      setRecommendations(recRes.recommendations);
+      setExperiments(expRes.experiments);
+      setSnapshots(snapRes.snapshots);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Failed to load Analytics Studio.');
+    } finally {
+      setLoading(false);
+    }
+  }, [activeWorkspaceUuid, period, platform, timeZone]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const t = window.setTimeout(() => {
+      if (!cancelled) void loadAnalyticsData();
+    }, 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(t);
+    };
+  }, [loadAnalyticsData]);
+
+  if (!activeWorkspaceUuid) {
+    return (
+      <EmptyState
+        icon="analytics"
+        title="No Workspace Selected"
+        description="Select or create a workspace to view analytics, audience intelligence, and optimization experiments."
+      />
+    );
+  }
 
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
         <div>
           <h1 className="font-headline text-[24px] text-light-on-surface">
-            Analytics & Intelligence
+            Analytics & Audience Intelligence
           </h1>
           <p className="text-[13.5px] text-light-on-surface-variant">
-            Measure reach, retention, and conversion across campaigns to guide Research Agent.
+            Real observed platform metrics, audience distributions, controlled experiments, and
+            human-approved optimization insights.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex p-1 rounded-lg bg-light-surface-container-lowest border border-light-outline-variant/70">
-            {(['7d', '30d', '90d'] as RangeKey[]).map((r) => (
+            {(['7d', '30d', '90d'] as AnalyticsPeriod[]).map((r) => (
               <button
                 key={r}
                 type="button"
-                onClick={() => setRange(r)}
-                className={`px-3 py-1 rounded-md text-[12px] font-mono font-semibold ${
-                  range === r
+                onClick={() => setPeriod(r)}
+                className={`px-3 py-1 rounded-md text-[12px] font-mono font-semibold cursor-pointer ${
+                  period === r
                     ? 'bg-light-primary text-light-on-primary'
                     : 'text-light-on-surface-variant hover:text-light-on-surface'
                 }`}
@@ -84,212 +129,99 @@ export const AnalyticsPage: React.FC = () => {
               </button>
             ))}
           </div>
-          <select
+
+          <Select
+            aria-label="Analytics platform filter"
             value={platform}
-            onChange={(e) => setPlatform(e.target.value as PlatformKey)}
-            className="px-3 py-1.5 rounded-lg border border-light-outline-variant bg-light-surface-container-lowest text-[13px] font-medium"
+            onChange={(e) => setPlatform(e.target.value)}
           >
-            <option>All Platforms</option>
-            <option>YouTube</option>
-            <option>Instagram</option>
-            <option>LinkedIn</option>
-          </select>
-        </div>
-      </div>
-
-      {/* Sample Demonstration Data Disclaimer */}
-      <div className="px-4 py-2.5 rounded-xl bg-warning-container/60 border border-warning/35 text-on-warning-container text-[12.5px] flex items-center gap-2">
-        <span className="material-symbols-outlined text-[18px] shrink-0">info</span>
-        <span>
-          <strong>Sample Demonstration Data:</strong> Views, engagement, watch time, and campaign
-          trends below are realistic placeholder metrics until live channel analytics are connected.
-        </span>
-      </div>
-
-      {/* Agent Insight Banner */}
-      <div className="p-4 rounded-2xl bg-info-container/60 border border-info/30 text-on-info-container flex items-start gap-3">
-        <span className="material-symbols-outlined text-[22px] mt-0.5 shrink-0">insights</span>
-        <div className="text-[13px] leading-relaxed">
-          <span className="font-semibold">Analytics Agent Insight ({platform}):</span> Product launch
-          videos featuring live UI timelines in the first 5 seconds outperformed studio monologues
-          by <span className="font-mono font-semibold">+42%</span> average watch time during the
-          last {range}.
-        </div>
-      </div>
-
-      {/* 4 KPI Cards */}
-      <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        {[
-          { label: 'Total Views', value: stats.views, delta: '+21.4%', icon: 'visibility' },
-          { label: 'Avg. Engagement', value: stats.engagement, delta: '+1.2%', icon: 'thumb_up' },
-          { label: 'Watch Time', value: stats.watchTime, delta: '+16.8%', icon: 'schedule' },
-          { label: 'Audience Growth', value: stats.growth, delta: '+19.3%', icon: 'trending_up' },
-        ].map((kpi) => (
-          <div
-            key={kpi.label}
-            className="rounded-2xl bg-light-surface-container-lowest border border-light-outline-variant/60 p-5"
-          >
-            <div className="flex items-center justify-between text-[12.5px] font-medium text-light-on-surface-variant">
-              <span>{kpi.label}</span>
-              <span className="material-symbols-outlined text-[19px] text-light-primary">
-                {kpi.icon}
-              </span>
-            </div>
-            <div className="mt-2.5 flex items-baseline gap-2.5">
-              <span className="font-display text-[26px] leading-none text-light-on-surface tabular-nums">
-                {kpi.value}
-              </span>
-              <span className="text-[11.5px] font-semibold px-2 py-0.5 rounded-full bg-success-container text-on-success-container tabular-nums">
-                {kpi.delta}
-              </span>
-            </div>
-          </div>
-        ))}
-      </section>
-
-      {/* 8/4 Split */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-        <section className="xl:col-span-8 rounded-2xl bg-light-surface-container-lowest border border-light-outline-variant/60 p-5">
-          <div className="flex items-center justify-between mb-4">
-            <h2 className="font-headline text-[18px] text-light-on-surface">
-              Content Performance Trends
-            </h2>
-            <span className="text-[12px] font-mono text-light-on-surface-variant">
-              Views momentum • {range}
-            </span>
-          </div>
-          <div className="w-full overflow-hidden">
-            <svg viewBox="0 0 640 210" className="w-full h-52" role="img" aria-label="Performance trend line chart">
-              <defs>
-                <linearGradient id="zunoAreaGrad" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#3525CD" stopOpacity="0.22" />
-                  <stop offset="100%" stopColor="#3525CD" stopOpacity="0.01" />
-                </linearGradient>
-              </defs>
-              {[45, 95, 145, 190].map((y) => (
-                <line
-                  key={y}
-                  x1="20"
-                  y1={y}
-                  x2="620"
-                  y2={y}
-                  stroke="#E3E0F4"
-                  strokeWidth="1"
-                  strokeDasharray="4 4"
-                />
-              ))}
-              <polygon points={areaPoints} fill="url(#zunoAreaGrad)" />
-              <polyline
-                fill="none"
-                stroke="#3525CD"
-                strokeWidth="3"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                points={polylinePoints}
-              />
-              {stats.points.map((val, idx) => {
-                const x = 20 + (idx / (stats.points.length - 1)) * 600;
-                const y = 190 - (val / 100) * 170;
-                return (
-                  <circle
-                    key={idx}
-                    cx={x}
-                    cy={y}
-                    r="4.5"
-                    fill="#FFFFFF"
-                    stroke="#3525CD"
-                    strokeWidth="2.5"
-                  />
-                );
-              })}
-            </svg>
-          </div>
-        </section>
-
-        <aside className="xl:col-span-4 space-y-4">
-          <div className="rounded-2xl bg-light-surface-container-lowest border border-light-outline-variant/60 p-5 space-y-3.5">
-            <h2 className="font-headline text-[17px] text-light-on-surface">
-              Platform Comparison
-            </h2>
-            {[
-              { name: 'YouTube', pct: 58, color: 'bg-light-primary' },
-              { name: 'Instagram Reels', pct: 26, color: 'bg-info' },
-              { name: 'LinkedIn', pct: 16, color: 'bg-success' },
-            ].map((row) => (
-              <div key={row.name} className="space-y-1">
-                <div className="flex justify-between text-[12.5px]">
-                  <span className="font-medium text-light-on-surface">{row.name}</span>
-                  <span className="font-mono font-semibold text-light-on-surface tabular-nums">
-                    {row.pct}%
-                  </span>
-                </div>
-                <div className="h-2 rounded-full bg-light-surface-container overflow-hidden">
-                  <div className={`h-full rounded-full ${row.color}`} style={{ width: `${row.pct}%` }} />
-                </div>
-              </div>
+            <option value="ALL">All Platforms</option>
+            {['YOUTUBE', 'INSTAGRAM', 'FACEBOOK', 'TIKTOK', 'LINKEDIN', 'X'].map((p) => (
+              <option key={p} value={p}>
+                {p}
+              </option>
             ))}
-          </div>
+          </Select>
 
-          <div className="rounded-2xl bg-light-secondary-container/60 border border-light-primary/25 p-5">
-            <div className="text-[11.5px] font-semibold uppercase tracking-wider text-light-primary">
-              Top Converting Format
-            </div>
-            <div className="font-headline text-[18px] text-light-on-surface mt-1">
-              4K Product Launch Films
-            </div>
-            <div className="text-[12.5px] text-light-on-surface-variant mt-1">
-              7.4% average engagement rate • 18,920 hrs watch time this period.
-            </div>
-          </div>
-        </aside>
+          <Select
+            aria-label="Analytics timezone"
+            value={timeZone}
+            onChange={(e) => setTimeZone(e.target.value)}
+          >
+            {Array.from(
+              new Set([timeZone, 'UTC', 'America/New_York', 'Europe/London', 'Asia/Kolkata'])
+            ).map((tz) => (
+              <option key={tz} value={tz}>
+                {tz}
+              </option>
+            ))}
+          </Select>
+
+          <Button size="sm" variant="outline" icon="refresh" onClick={() => void loadAnalyticsData()}>
+            Refresh
+          </Button>
+        </div>
       </div>
 
-      {/* Campaign Performance Table */}
-      <section className="rounded-2xl bg-light-surface-container-lowest border border-light-outline-variant/60 overflow-hidden">
-        <div className="px-5 py-4 border-b border-light-surface-variant">
-          <h2 className="font-headline text-[18px] text-light-on-surface">Campaign Performance</h2>
+      {loadError && (
+        <div className="p-4 rounded-2xl bg-error-container/60 border border-light-error/30 text-on-error-container flex items-center justify-between gap-3 text-[13px]">
+          <span>{loadError}</span>
+          <Button size="sm" variant="outline" onClick={() => void loadAnalyticsData()}>
+            Retry
+          </Button>
         </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="bg-light-surface-container-low border-b border-light-surface-variant text-[11px] uppercase tracking-wider text-light-on-surface-variant font-semibold">
-                <th className="py-3 px-4">Campaign</th>
-                <th className="py-3 px-4 text-right">Deliverables</th>
-                <th className="py-3 px-4 text-right">Views</th>
-                <th className="py-3 px-4 text-right">Engagement</th>
-                <th className="py-3 px-4 text-right">Watch Time</th>
-                <th className="py-3 px-4">Status</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-light-surface-variant text-[13px]">
-              {INITIAL_CAMPAIGN_METRICS.map((row) => {
-                const badge =
-                  row.status === 'Outperforming'
-                    ? 'bg-success-container text-on-success-container'
-                    : row.status === 'On Track' || row.status === 'Active'
-                      ? 'bg-info-container text-on-info-container'
-                      : 'bg-warning-container text-on-warning-container';
-                return (
-                  <tr key={row.id} className="hover:bg-light-surface-container-low/50">
-                    <td className="py-3 px-4 font-semibold text-light-on-surface">{row.campaign}</td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums">{row.deliverables}</td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums">{row.views}</td>
-                    <td className="py-3 px-4 text-right font-mono font-semibold text-light-primary tabular-nums">
-                      {row.engagement}
-                    </td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums">{row.watchTime}</td>
-                    <td className="py-3 px-4">
-                      <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${badge}`}>
-                        {row.status}
-                      </span>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      </section>
+      )}
+
+      <Tabs
+        variant="underline"
+        value={activeTab}
+        onChange={setActiveTab}
+        options={[
+          { id: 'overview', label: 'Overview & Content' },
+          { id: 'audience', label: 'Audience Intelligence' },
+          { id: 'optimization', label: `Optimization & Experiments (${recommendations.length})` },
+          { id: 'reporting', label: `Reporting & Exports (${snapshots.length})` },
+        ]}
+      />
+
+      {loading ? (
+        <LoadingState label="Loading Analytics Studio..." />
+      ) : (
+        <>
+          {activeTab === 'overview' && (
+            <AnalyticsOverviewTab
+              overview={overview}
+              cohorts={cohorts}
+              providers={providers}
+              connections={connections}
+              onOpenProjects={() => setRoute('projects')}
+            />
+          )}
+
+          {activeTab === 'audience' && <AudienceIntelligenceTab audience={audience} />}
+
+          {activeTab === 'optimization' && (
+            <OptimizationAndExperimentsTab
+              workspaceId={activeWorkspaceUuid}
+              period={period}
+              recommendations={recommendations}
+              experiments={experiments}
+              onRefresh={loadAnalyticsData}
+              onNavigateStudio={(r) => setRoute(r)}
+              pushToast={pushToast}
+            />
+          )}
+
+          {activeTab === 'reporting' && (
+            <AnalyticsReportingTab
+              workspaceId={activeWorkspaceUuid}
+              period={period}
+              snapshots={snapshots}
+              pushToast={pushToast}
+            />
+          )}
+        </>
+      )}
     </div>
   );
 };

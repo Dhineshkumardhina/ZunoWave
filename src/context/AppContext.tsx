@@ -46,6 +46,8 @@ import {
   INITIAL_TEAM_MEMBERS,
 } from '../data/seedData';
 import { useRouter } from '../hooks/useRouter';
+import { authService } from '../services/authService';
+import { type ApiWorkspaceSummary, domainApiService } from '../services/domainApiService';
 import { workspaceService } from '../services/workspaceService';
 import { getInitials } from '../utils/formatters';
 
@@ -54,6 +56,7 @@ export type ReviewStatus = 'pending' | 'approved' | 'changes_requested' | 'rejec
 interface PersistedState {
   authSession: AuthSession;
   workspaceId: WorkspaceId;
+  activeWorkspaceUuid: string | null;
   activeRole: WorkspaceRole;
   customWorkspaceMeta: Partial<Record<WorkspaceId, { name: string; goal?: string }>>;
   selectedProjectId: string;
@@ -82,13 +85,15 @@ interface PersistedState {
 
 const DEFAULT_PERSISTED: PersistedState = {
   authSession: {
-    authenticated: true,
-    email: 'maya@zunowave.ai',
-    name: 'Maya Lin',
-    mode: 'demo-local',
-    signedInAt: '2026-12-18T09:00:00.000Z',
+    authenticated: false,
+    email: '',
+    name: '',
+    emailVerified: false,
+    mode: 'unauthenticated',
+    signedInAt: '',
   },
   workspaceId: 'business',
+  activeWorkspaceUuid: null,
   activeRole: 'Owner',
   customWorkspaceMeta: {},
   selectedProjectId: INITIAL_PROJECTS[0].id,
@@ -121,10 +126,8 @@ function loadInitialState(): PersistedState {
     ...parsed,
     // Always keep external social integration status honest (do not resurrect legacy 'Connected' mocks)
     socialChannels: base.socialChannels,
-    authSession: {
-      ...base.authSession,
-      ...(parsed.authSession ?? {}),
-    },
+    // Never trust localStorage for authentication state; hydrate from Better Auth HttpOnly cookie
+    authSession: base.authSession,
     settings: {
       ...base.settings,
       ...(parsed.settings ?? {}),
@@ -147,8 +150,23 @@ export interface CreateProjectInput {
 interface AppContextValue extends PersistedState {
   route: RouteId;
   currentPath: string;
+  authLoading: boolean;
+  backendWorkspaces: ApiWorkspaceSummary[];
+  workspacesLoading: boolean;
+  refreshWorkspaces: () => Promise<ApiWorkspaceSummary[]>;
+  switchBackendWorkspace: (id: string) => Promise<void>;
+  createBackendWorkspace: (input: {
+    name: string;
+    type: 'PERSONAL' | 'BUSINESS' | 'AGENCY';
+    goal?: string;
+  }) => Promise<ApiWorkspaceSummary | null>;
   setRoute: (route: RouteId) => void;
-  signInLocal: (name: string, email: string, workspaceId: WorkspaceId) => void;
+  signInLocal: (
+    name: string,
+    email: string,
+    workspaceId: WorkspaceId,
+    meta?: { id?: string; emailVerified?: boolean }
+  ) => void;
   signOutLocal: () => void;
   selectedProject: Project;
   setSelectedProjectId: (id: string) => void;
@@ -200,14 +218,102 @@ const AppContext = createContext<AppContextValue | null>(null);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [state, setState] = useState<PersistedState>(() => loadInitialState());
+  const [authLoading, setAuthLoading] = useState(true);
+  const [backendWorkspaces, setBackendWorkspaces] = useState<ApiWorkspaceSummary[]>([]);
+  const [workspacesLoading, setWorkspacesLoading] = useState(false);
   const { route, navigate, path: currentPath } = useRouter();
   const [createProjectModalOpen, setCreateProjectModalOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
+  const refreshWorkspaces = useCallback(async (): Promise<ApiWorkspaceSummary[]> => {
+    setWorkspacesLoading(true);
+    try {
+      const { workspaces } = await domainApiService.listWorkspaces();
+      setBackendWorkspaces(workspaces);
+      if (workspaces.length > 0) {
+        setState((prev) => {
+          const matched =
+            workspaces.find((w) => w.id === prev.activeWorkspaceUuid) ?? workspaces[0];
+          const wsType = matched.type.toLowerCase() as WorkspaceId;
+          return {
+            ...prev,
+            activeWorkspaceUuid: matched.id,
+            workspaceId: wsType,
+            settings: {
+              ...prev.settings,
+              workspaceName: matched.name,
+            },
+          };
+        });
+      }
+      return workspaces;
+    } catch {
+      return [];
+    } finally {
+      setWorkspacesLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
-    workspaceService.save(state);
-  }, [state]);
+    let active = true;
+    authService
+      .getSession()
+      .then(async (snap) => {
+        if (!active) return;
+        if (snap.authenticated && snap.user) {
+          setState((prev) => ({
+            ...prev,
+            authSession: {
+              authenticated: true,
+              id: snap.user!.id,
+              name: snap.user!.name,
+              email: snap.user!.email,
+              emailVerified: snap.user!.emailVerified,
+              mode: 'better-auth',
+              signedInAt: new Date().toISOString(),
+            },
+            settings: {
+              ...prev.settings,
+              fullName: snap.user!.name,
+            },
+          }));
+          await refreshWorkspaces();
+        } else {
+          setBackendWorkspaces([]);
+          setState((prev) => ({
+            ...prev,
+            activeWorkspaceUuid: null,
+            authSession: DEFAULT_PERSISTED.authSession,
+          }));
+        }
+      })
+      .finally(() => {
+        if (active) setAuthLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [refreshWorkspaces]);
+
+  // Persist ONLY harmless UI preferences in localStorage (never auth tokens or migrated domain records)
+  useEffect(() => {
+    workspaceService.save({
+      workspaceId: state.workspaceId,
+      activeWorkspaceUuid: state.activeWorkspaceUuid,
+      activeRole: state.activeRole,
+      customWorkspaceMeta: state.customWorkspaceMeta,
+      selectedProjectId: state.selectedProjectId,
+      settings: state.settings,
+    });
+  }, [
+    state.workspaceId,
+    state.activeWorkspaceUuid,
+    state.activeRole,
+    state.customWorkspaceMeta,
+    state.selectedProjectId,
+    state.settings,
+  ]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -295,9 +401,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const signInLocal = useCallback(
-    (name: string, email: string, workspaceId: WorkspaceId) => {
-      const cleanName = name.trim() || 'Maya Lin';
-      const cleanEmail = email.trim() || 'maya@zunowave.ai';
+    (
+      name: string,
+      email: string,
+      workspaceId: WorkspaceId,
+      meta?: { id?: string; emailVerified?: boolean }
+    ) => {
+      const cleanName = name.trim() || 'Creator';
+      const cleanEmail = email.trim();
       const wsName =
         workspaceId === 'personal'
           ? 'Personal Workspace'
@@ -309,9 +420,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         workspaceId,
         authSession: {
           authenticated: true,
+          id: meta?.id,
           name: cleanName,
           email: cleanEmail,
-          mode: 'demo-local',
+          emailVerified: meta?.emailVerified ?? false,
+          mode: 'better-auth',
           signedInAt: new Date().toISOString(),
         },
         settings: {
@@ -321,21 +434,85 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         },
       }));
       navigate('overview');
-      pushToast(`Signed in locally to ${wsName}`, 'success');
+      pushToast(`Signed in to ${wsName}`, 'success');
     },
     [navigate, pushToast]
   );
 
+  const switchBackendWorkspace = useCallback(
+    async (id: string): Promise<void> => {
+      try {
+        await domainApiService.switchWorkspace(id);
+        const found = backendWorkspaces.find((w) => w.id === id);
+        setState((prev) => ({
+          ...prev,
+          activeWorkspaceUuid: id,
+          workspaceId: found ? (found.type.toLowerCase() as WorkspaceId) : prev.workspaceId,
+          settings: found
+            ? { ...prev.settings, workspaceName: found.name }
+            : prev.settings,
+        }));
+        pushToast(`Switched to ${found?.name ?? 'workspace'}`, 'info');
+      } catch (err) {
+        pushToast(
+          err instanceof Error ? err.message : 'Unable to switch workspace.',
+          'error'
+        );
+      }
+    },
+    [backendWorkspaces, pushToast]
+  );
+
+  const createBackendWorkspace = useCallback(
+    async (input: {
+      name: string;
+      type: 'PERSONAL' | 'BUSINESS' | 'AGENCY';
+      goal?: string;
+    }): Promise<ApiWorkspaceSummary | null> => {
+      const baseSlug = input.name
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 40) || 'workspace';
+      const slug = `${baseSlug}-${Date.now().toString(36)}`;
+      try {
+        const { workspace } = await domainApiService.createWorkspace({
+          name: input.name.trim(),
+          slug,
+          type: input.type,
+          goal: input.goal?.trim() || undefined,
+        });
+        await refreshWorkspaces();
+        setState((prev) => ({
+          ...prev,
+          activeWorkspaceUuid: workspace.id,
+          workspaceId: workspace.type.toLowerCase() as WorkspaceId,
+          settings: { ...prev.settings, workspaceName: workspace.name },
+        }));
+        pushToast(`Created workspace "${workspace.name}"`, 'success');
+        return workspace;
+      } catch (err) {
+        pushToast(
+          err instanceof Error ? err.message : 'Failed to create workspace.',
+          'error'
+        );
+        return null;
+      }
+    },
+    [pushToast, refreshWorkspaces]
+  );
+
   const signOutLocal = useCallback(() => {
+    void authService.signOut();
+    setBackendWorkspaces([]);
     setState((prev) => ({
       ...prev,
-      authSession: {
-        ...prev.authSession,
-        authenticated: false,
-      },
+      activeWorkspaceUuid: null,
+      authSession: DEFAULT_PERSISTED.authSession,
     }));
     navigate('auth');
-    pushToast('Signed out of local preview session', 'info');
+    pushToast('Signed out securely', 'info');
   }, [navigate, pushToast]);
 
   const setSelectedProjectId = useCallback((id: string) => {
@@ -923,6 +1100,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     ...state,
     route,
     currentPath,
+    authLoading,
+    backendWorkspaces,
+    workspacesLoading,
+    refreshWorkspaces,
+    switchBackendWorkspace,
+    createBackendWorkspace,
     setRoute,
     signInLocal,
     signOutLocal,

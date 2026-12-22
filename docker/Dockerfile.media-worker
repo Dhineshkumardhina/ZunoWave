@@ -1,0 +1,82 @@
+# syntax=docker/dockerfile:1
+
+# Stage 1: Build backend & worker JS
+FROM node:22-bookworm-slim AS builder
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates \
+  && rm -rf /var/lib/apt/lists/*
+
+COPY package.json package-lock.json tsconfig.server.json ./
+COPY prisma ./prisma
+RUN npm ci
+
+COPY server.ts ./
+COPY src/server ./src/server
+RUN npm run build:server
+
+# Stage 2: Production Node dependencies
+FROM node:22-bookworm-slim AS prod-deps
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates \
+  && rm -rf /var/lib/apt/lists/*
+
+COPY package.json package-lock.json ./
+COPY prisma ./prisma
+RUN npm ci --omit=dev && npx prisma generate && npm cache clean --force
+
+# Stage 3: Linux Media Worker (Node + FFmpeg/FFprobe + Python + Unicode/Indic fonts)
+FROM node:22-bookworm-slim AS runtime
+WORKDIR /app
+
+ARG INSTALL_WHISPER=false
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    openssl \
+    ca-certificates \
+    curl \
+    ffmpeg \
+    python3 \
+    python3-pip \
+    python3-venv \
+    fontconfig \
+    fonts-dejavu-core \
+    fonts-noto-core \
+    fonts-noto-extra \
+  && fc-cache -fv \
+  && rm -rf /var/lib/apt/lists/*
+
+# Isolated Python virtualenv for media analysis & optional Whisper STT
+COPY docker/requirements-media.txt /tmp/requirements-media.txt
+RUN python3 -m venv /opt/zunowave-venv \
+  && /opt/zunowave-venv/bin/pip install --no-cache-dir -r /tmp/requirements-media.txt \
+  && if [ "$INSTALL_WHISPER" = "true" ]; then /opt/zunowave-venv/bin/pip install --no-cache-dir faster-whisper; fi \
+  && rm -f /tmp/requirements-media.txt
+
+RUN groupadd --gid 1001 zunowave \
+  && useradd --uid 1001 --gid zunowave --shell /bin/false --create-home zunowave \
+  && mkdir -p /var/lib/zunowave/storage /tmp/zunowave \
+  && chown -R zunowave:zunowave /app /opt/zunowave-venv /var/lib/zunowave /tmp/zunowave
+
+ENV NODE_ENV=production \
+    PATH="/opt/zunowave-venv/bin:${PATH}" \
+    FFMPEG_PATH=/usr/bin/ffmpeg \
+    MEDIA_STORAGE_ROOT=/var/lib/zunowave/storage \
+    TMPDIR=/tmp/zunowave \
+    WHISPER_ALLOW_DOWNLOAD=false \
+    WORKER_HEALTH_PORT=3001
+
+COPY --from=prod-deps --chown=zunowave:zunowave /app/node_modules ./node_modules
+COPY --from=builder --chown=zunowave:zunowave /app/dist-server ./dist-server
+COPY --chown=zunowave:zunowave src/server/media/python ./src/server/media/python
+COPY --chown=zunowave:zunowave package.json ./package.json
+COPY --chown=zunowave:zunowave prisma ./prisma
+
+USER zunowave
+EXPOSE 3001
+
+HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=3 \
+  CMD curl -fsS http://127.0.0.1:3001/healthz || exit 1
+
+CMD ["node", "dist-server/src/server/workers/workerEntrypoint.js"]

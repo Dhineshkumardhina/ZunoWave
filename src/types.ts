@@ -21,9 +21,11 @@ export type WorkspaceId = 'personal' | 'business' | 'agency';
 
 export interface AuthSession {
   authenticated: boolean;
+  id?: string;
   email: string;
   name: string;
-  mode: 'demo-local';
+  emailVerified?: boolean;
+  mode: 'better-auth' | 'unauthenticated';
   signedInAt: string;
 }
 

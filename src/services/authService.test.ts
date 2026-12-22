@@ -1,45 +1,64 @@
-import { describe, expect, it } from 'vitest';
-import { mockAuthService } from './authService';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { authService } from './authService';
 
-describe('mockAuthService validation', () => {
-  it('rejects empty or malformed email on signIn', async () => {
-    const empty = await mockAuthService.signIn('', '123456');
-    expect(empty.ok).toBe(false);
-
-    const malformed = await mockAuthService.signIn('not-an-email', '123456');
-    expect(malformed.ok).toBe(false);
+describe('authService client validation and HTTP handling', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
-  it('rejects short passwords on signIn and accepts valid credentials', async () => {
-    const shortPw = await mockAuthService.signIn('maya@zunowave.ai', '123');
-    expect(shortPw.ok).toBe(false);
+  it('validates email and minimum 8-char password before calling backend', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
 
-    const valid = await mockAuthService.signIn('  maya@zunowave.ai  ', 'secret123');
-    expect(valid.ok).toBe(true);
-    expect(valid.email).toBe('maya@zunowave.ai');
+    expect((await authService.signIn('', 'StrongPass123')).ok).toBe(false);
+    expect((await authService.signIn('not-an-email', 'StrongPass123')).ok).toBe(false);
+    expect((await authService.signIn('maya@zunowave.ai', 'short')).ok).toBe(false);
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it('validates required name, email, and minimum password length on signUp', async () => {
-    expect((await mockAuthService.signUp('   ', 'a@b.com', '123456')).ok).toBe(false);
-    expect((await mockAuthService.signUp('Maya', 'bad', '123456')).ok).toBe(false);
-    expect((await mockAuthService.signUp('Maya', 'maya@zunowave.ai', '12345')).ok).toBe(false);
+  it('sends credentials: include on signIn and returns generic error on 401', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ message: 'User not found' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
 
-    const ok = await mockAuthService.signUp('Maya Lin', 'maya@zunowave.ai', '123456');
-    expect(ok.ok).toBe(true);
+    const res = await authService.signIn('maya@zunowave.ai', 'WrongPassword123');
+    expect(res.ok).toBe(false);
+    expect(res.message).toBe('Invalid email or password.');
+    expect(fetchSpy).toHaveBeenCalledWith(
+      '/api/auth/sign-in/email',
+      expect.objectContaining({ credentials: 'include', method: 'POST' })
+    );
   });
 
-  it('generates reset token and validates password confirmation', async () => {
-    const req = await mockAuthService.requestPasswordReset('maya@zunowave.ai');
-    expect(req.ok).toBe(true);
-    expect(req.resetToken).toMatch(/^ZW-RESET-\d{4}$/);
+  it('surfaces rate-limit 429 cleanly on signIn', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: 'Too many requests' }), { status: 429 })
+    );
 
-    const mismatch = await mockAuthService.resetPassword(req.resetToken!, 'abcdef', 'xyz123');
-    expect(mismatch.ok).toBe(false);
+    const res = await authService.signIn('maya@zunowave.ai', 'StrongPass123');
+    expect(res.ok).toBe(false);
+    expect(res.message).toMatch(/too many authentication attempts/i);
+  });
 
-    const emptyToken = await mockAuthService.resetPassword('  ', 'abcdef', 'abcdef');
-    expect(emptyToken.ok).toBe(false);
+  it('validates signUp fields and resetPassword confirmation', async () => {
+    expect((await authService.signUp('  ', 'a@b.com', 'StrongPass123')).ok).toBe(false);
+    expect((await authService.signUp('Maya', 'bad', 'StrongPass123')).ok).toBe(false);
+    expect((await authService.signUp('Maya', 'maya@zunowave.ai', '1234567')).ok).toBe(false);
 
-    const done = await mockAuthService.resetPassword(req.resetToken!, 'abcdef', 'abcdef');
-    expect(done.ok).toBe(true);
+    expect((await authService.resetPassword('  ', 'StrongPass123', 'StrongPass123')).ok).toBe(false);
+    expect((await authService.resetPassword('tok', 'short', 'short')).ok).toBe(false);
+    expect((await authService.resetPassword('tok', 'StrongPass123', 'Mismatch123')).ok).toBe(false);
+  });
+
+  it('returns anti-enumeration message on requestPasswordReset regardless of account existence', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ status: true }), { status: 200 })
+    );
+
+    const res = await authService.requestPasswordReset('unknown@example.com');
+    expect(res.ok).toBe(true);
+    expect(res.message).toMatch(/if an account exists/i);
   });
 });

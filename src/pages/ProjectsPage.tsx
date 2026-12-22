@@ -1,7 +1,15 @@
 import React, { useMemo, useState } from 'react';
 import { useApp } from '../context/AppContext';
-import { ProjectStatus } from '../types';
+import { Project, ProjectStatus } from '../types';
+import { IMAGES } from '../data/seedData';
+import { type ApiProjectRecord } from '../services/domainApiService';
+import {
+  useDeleteProjectMutation,
+  useProjectsQuery,
+  useUpdateProjectMutation,
+} from '../hooks/useDomainQueries';
 import { ImageWithFallback } from '../components/ImageWithFallback';
+import { EmptyState, LoadingState } from '../components/ui';
 
 const STATUS_FILTERS: ('All' | ProjectStatus)[] = [
   'All',
@@ -13,18 +21,121 @@ const STATUS_FILTERS: ('All' | ProjectStatus)[] = [
   'Published',
 ];
 
+const API_TO_UI_STATUS: Record<ApiProjectRecord['status'], ProjectStatus> = {
+  DRAFT: 'Draft',
+  PLANNING: 'Planning',
+  IN_PRODUCTION: 'In Production',
+  IN_REVIEW: 'In Review',
+  APPROVED: 'Approved',
+  PUBLISHED: 'Published',
+  ARCHIVED: 'Draft',
+};
+
+const UI_TO_API_STATUS: Record<ProjectStatus, ApiProjectRecord['status']> = {
+  Draft: 'DRAFT',
+  Planning: 'PLANNING',
+  'In Production': 'IN_PRODUCTION',
+  'In Review': 'IN_REVIEW',
+  Approved: 'APPROVED',
+  Published: 'PUBLISHED',
+};
+
+const THUMBS = [
+  IMAGES.thumbProductLaunch,
+  IMAGES.thumbAiDocumentary,
+  IMAGES.thumbPodcastSeries,
+  IMAGES.thumbBrandCampaign,
+];
+
+function mapApiProjectToUi(p: ApiProjectRecord, idx: number): Project {
+  const uiStatus = API_TO_UI_STATUS[p.status] ?? 'Draft';
+  return {
+    id: p.id,
+    title: p.title,
+    format: p.format,
+    category: p.category,
+    language: p.language,
+    platform: p.platform,
+    ratio: p.ratio,
+    status: uiStatus,
+    dashboardBucket: uiStatus === 'In Review' ? 'approval' : 'production',
+    stageLabel: p.stageLabel,
+    progress: p.progress,
+    updatedAt: new Date(p.updatedAt).toLocaleDateString(),
+    thumbnail: THUMBS[idx % THUMBS.length],
+    actionLabel: 'Open Script Studio',
+    actionRoute: 'scripts',
+    audience: p.audience || 'Marketing Leads',
+    objective: p.objective || 'Organic Reach',
+    brief: p.brief || 'Production brief stored in PostgreSQL.',
+    workspaceClient: p.clientLabel || 'Workspace',
+    requireHumanSignOff: p.requireHumanSignOff,
+    timeline: [],
+  };
+}
+
 export const ProjectsPage: React.FC = () => {
   const {
-    projects,
-    selectedProject,
+    activeWorkspaceUuid,
+    projects: localProjects,
+    selectedProject: localSelectedProject,
+    selectedProjectId,
     setSelectedProjectId,
-    updateProject,
-    deleteProject,
+    updateProject: updateLocalProject,
+    deleteProject: deleteLocalProject,
     addProjectTimelineEntry,
     setCreateProjectModalOpen,
     setRoute,
     pushToast,
   } = useApp();
+
+  const projectsQuery = useProjectsQuery(activeWorkspaceUuid);
+  const updateProjectMutation = useUpdateProjectMutation(activeWorkspaceUuid);
+  const deleteProjectMutation = useDeleteProjectMutation(activeWorkspaceUuid);
+
+  const projects = useMemo(() => {
+    if (!activeWorkspaceUuid) return localProjects;
+    return (projectsQuery.data?.projects ?? []).map(mapApiProjectToUi);
+  }, [activeWorkspaceUuid, localProjects, projectsQuery.data?.projects]);
+
+  const selectedProject = useMemo(() => {
+    if (!activeWorkspaceUuid) return localSelectedProject;
+    return projects.find((p) => p.id === selectedProjectId) ?? projects[0] ?? null;
+  }, [activeWorkspaceUuid, localSelectedProject, projects, selectedProjectId]);
+
+  const updateProject = (id: string, patch: Partial<Project>) => {
+    if (activeWorkspaceUuid) {
+      updateProjectMutation.mutate(
+        {
+          projectId: id,
+          patch: {
+            ...(patch.title !== undefined ? { title: patch.title } : {}),
+            ...(patch.status !== undefined ? { status: UI_TO_API_STATUS[patch.status] } : {}),
+            ...(patch.progress !== undefined ? { progress: patch.progress } : {}),
+            ...(patch.brief !== undefined ? { brief: patch.brief } : {}),
+          },
+        },
+        {
+          onError: (err) =>
+            pushToast(err instanceof Error ? err.message : 'Failed to update project.', 'error'),
+        }
+      );
+      return;
+    }
+    updateLocalProject(id, patch);
+  };
+
+  const deleteProject = (id: string) => {
+    if (activeWorkspaceUuid) {
+      deleteProjectMutation.mutate(id, {
+        onSuccess: () => pushToast('Project deleted from workspace', 'info'),
+        onError: (err) =>
+          pushToast(err instanceof Error ? err.message : 'Failed to delete project.', 'error'),
+      });
+      return;
+    }
+    deleteLocalProject(id);
+  };
 
   const [filter, setFilter] = useState<'All' | ProjectStatus>('All');
   const [inspectorTab, setInspectorTab] = useState<'workspace' | 'timeline' | 'settings'>(
@@ -94,7 +205,34 @@ export const ProjectsPage: React.FC = () => {
         })}
       </div>
 
+      {/* Loading / Error / Empty States for PostgreSQL Hydration */}
+      {activeWorkspaceUuid && projectsQuery.isLoading && (
+        <LoadingState label="Loading workspace projects…" />
+      )}
+      {activeWorkspaceUuid && projectsQuery.isError && (
+        <div className="p-4 rounded-xl bg-light-error-container text-light-on-error-container text-[13px]">
+          Unable to load workspace projects. Please refresh or check your connection.
+        </div>
+      )}
+      {activeWorkspaceUuid && !projectsQuery.isLoading && !projectsQuery.isError && projects.length === 0 && (
+        <EmptyState
+          icon="folder_open"
+          title="No projects in this workspace yet"
+          description="Create your first production project to start planning, scripting, and reviewing deliverables."
+          action={
+            <button
+              type="button"
+              onClick={() => setCreateProjectModalOpen(true)}
+              className="px-4 py-2 rounded-lg bg-light-primary text-light-on-primary text-[13px] font-medium cursor-pointer"
+            >
+              + New Project
+            </button>
+          }
+        />
+      )}
+
       {/* 8/4 Split */}
+      {selectedProject && (
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         {/* Table (8 cols) */}
         <div className="xl:col-span-8 rounded-2xl bg-light-surface-container-lowest border border-light-outline-variant/60 overflow-hidden">
@@ -423,6 +561,7 @@ export const ProjectsPage: React.FC = () => {
           </div>
         </aside>
       </div>
+      )}
     </div>
   );
 };

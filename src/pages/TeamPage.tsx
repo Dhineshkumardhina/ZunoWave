@@ -1,11 +1,86 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useApp } from '../context/AppContext';
+import {
+  useInviteMemberMutation,
+  useUpdateMemberRoleMutation,
+  useWorkspaceMembersQuery,
+} from '../hooks/useDomainQueries';
+import { getInitials } from '../utils/formatters';
 import { Avatar } from '../components/ImageWithFallback';
 
 type TeamMode = 'personal' | 'business' | 'agency';
 
 export const TeamPage: React.FC = () => {
-  const { teamMembers, clientBrands, projects, inviteMember, updateTeamMemberRole, setRoute } = useApp();
+  const {
+    activeWorkspaceUuid,
+    teamMembers: localMembers,
+    clientBrands,
+    projects,
+    inviteMember: inviteLocalMember,
+    updateTeamMemberRole: updateLocalRole,
+    setRoute,
+    pushToast,
+  } = useApp();
+
+  const membersQuery = useWorkspaceMembersQuery(activeWorkspaceUuid);
+  const inviteMutation = useInviteMemberMutation(activeWorkspaceUuid);
+  const updateRoleMutation = useUpdateMemberRoleMutation(activeWorkspaceUuid);
+
+  const teamMembers = useMemo(() => {
+    if (!activeWorkspaceUuid) return localMembers;
+    return (membersQuery.data?.members ?? []).map((m) => ({
+      id: m.id,
+      name: m.name,
+      email: m.email,
+      initials: getInitials(m.name),
+      avatar: undefined as string | undefined,
+      role: m.roleName || m.roleKey,
+      authority: m.scopedClientLabel ? `Client: ${m.scopedClientLabel}` : m.roleKey,
+      status: (m.status === 'ACTIVE' ? 'Active' : 'Invited') as 'Active' | 'Invited',
+    }));
+  }, [activeWorkspaceUuid, localMembers, membersQuery.data?.members]);
+
+  const inviteMember = (nameArg: string, emailArg: string, roleArg: string, authorityArg: string) => {
+    if (activeWorkspaceUuid) {
+      const roleKey =
+        roleArg.includes('Director') || roleArg.includes('Admin')
+          ? 'ADMIN'
+          : roleArg.includes('Reviewer') || roleArg.includes('Viewer')
+            ? 'VIEWER'
+            : 'EDITOR';
+      inviteMutation.mutate(
+        { email: emailArg.trim(), roleKey },
+        {
+          onSuccess: () => pushToast(`Invitation created for ${emailArg.trim()}`, 'success'),
+          onError: (err) =>
+            pushToast(err instanceof Error ? err.message : 'Invitation failed.', 'error'),
+        }
+      );
+      return;
+    }
+    inviteLocalMember(nameArg, emailArg, roleArg, authorityArg);
+  };
+
+  const updateTeamMemberRole = (id: string, roleArg: string, authorityArg: string) => {
+    if (activeWorkspaceUuid) {
+      const roleKey =
+        roleArg.includes('Director') || roleArg.includes('Admin')
+          ? 'ADMIN'
+          : roleArg.includes('Reviewer') || roleArg.includes('Viewer')
+            ? 'VIEWER'
+            : 'EDITOR';
+      updateRoleMutation.mutate(
+        { memberId: id, roleKey },
+        {
+          onSuccess: () => pushToast(`Updated role to ${roleKey}`, 'success'),
+          onError: (err) =>
+            pushToast(err instanceof Error ? err.message : 'Role update denied.', 'error'),
+        }
+      );
+      return;
+    }
+    updateLocalRole(id, roleArg, authorityArg);
+  };
   const [mode, setMode] = useState<TeamMode>('business');
   const [selectedBrandName, setSelectedBrandName] = useState<string | null>(null);
   const [inviteOpen, setInviteOpen] = useState(false);

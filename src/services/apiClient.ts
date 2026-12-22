@@ -49,19 +49,21 @@ function tryParseJson(text: string): { ok: true; value: unknown } | { ok: false 
   }
 }
 
-export async function postJson<TRequest, TResponse>(
+async function requestJson<TResponse>(
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
   url: string,
-  payload: TRequest
+  payload?: unknown
 ): Promise<TResponse> {
   let response: Response;
   try {
     response = await fetch(url, {
-      method: 'POST',
+      method,
+      credentials: 'include',
       headers: {
-        'Content-Type': 'application/json',
+        ...(payload !== undefined ? { 'Content-Type': 'application/json' } : {}),
         Accept: 'application/json',
       },
-      body: JSON.stringify(payload),
+      body: payload !== undefined ? JSON.stringify(payload) : undefined,
     });
   } catch {
     throw new ApiError(
@@ -115,4 +117,33 @@ export async function postJson<TRequest, TResponse>(
   }
 
   return parsed.value as TResponse;
+}
+
+export function getJson<TResponse>(url: string): Promise<TResponse> {
+  return requestJson<TResponse>('GET', url);
+}
+
+export function postJson<TRequest, TResponse>(
+  url: string,
+  payload: TRequest
+): Promise<TResponse> {
+  return requestJson<TResponse>('POST', url, payload);
+}
+
+export function patchJson<TRequest, TResponse>(
+  url: string,
+  payload: TRequest
+): Promise<TResponse> {
+  return requestJson<TResponse>('PATCH', url, payload);
+}
+
+export function putJson<TRequest, TResponse>(
+  url: string,
+  payload: TRequest
+): Promise<TResponse> {
+  return requestJson<TResponse>('PUT', url, payload);
+}
+
+export function deleteJson<TResponse>(url: string): Promise<TResponse> {
+  return requestJson<TResponse>('DELETE', url);
 }

@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { useApp } from '../context/AppContext';
 import { WORKSPACES } from '../data/seedData';
 import { WorkspaceId } from '../types';
@@ -6,18 +7,31 @@ import { useClickOutside } from '../hooks/useClickOutside';
 import { Button, FieldLabel, Input, Modal, Select } from './ui';
 
 export const WorkspaceSwitcher: React.FC = () => {
-  const { workspaceId, setWorkspaceId, customWorkspaceMeta, updateWorkspaceDetails } = useApp();
+  const {
+    workspaceId,
+    setWorkspaceId,
+    activeWorkspaceUuid,
+    backendWorkspaces,
+    switchBackendWorkspace,
+    createBackendWorkspace,
+    customWorkspaceMeta,
+    updateWorkspaceDetails,
+  } = useApp();
+  const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [newName, setNewName] = useState('');
   const [newType, setNewType] = useState<WorkspaceId>('business');
   const [newGoal, setNewGoal] = useState('Multi-channel launch production');
+  const [saving, setSaving] = useState(false);
 
   const ref = React.useRef<HTMLDivElement>(null);
   useClickOutside(ref, () => setOpen(false), open);
 
+  const activeBackendWs = backendWorkspaces.find((w) => w.id === activeWorkspaceUuid);
   const activeBase = WORKSPACES[workspaceId];
-  const activeName = customWorkspaceMeta[workspaceId]?.name || activeBase.name;
+  const activeName =
+    activeBackendWs?.name || customWorkspaceMeta[workspaceId]?.name || activeBase.name;
 
   const workspaceList = useMemo(
     () =>
@@ -28,13 +42,29 @@ export const WorkspaceSwitcher: React.FC = () => {
     [customWorkspaceMeta]
   );
 
-  const handleSaveWorkspace = (e: React.FormEvent) => {
+  const handleSaveWorkspace = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newName.trim()) return;
-    updateWorkspaceDetails(newType, newName.trim(), newGoal.trim());
-    setWorkspaceId(newType);
-    setNewName('');
-    setCreateOpen(false);
+    if (!newName.trim() || saving) return;
+    setSaving(true);
+    try {
+      const apiType =
+        newType === 'personal' ? 'PERSONAL' : newType === 'agency' ? 'AGENCY' : 'BUSINESS';
+      const created = await createBackendWorkspace({
+        name: newName.trim(),
+        type: apiType,
+        goal: newGoal.trim(),
+      });
+      if (created) {
+        await queryClient.invalidateQueries();
+      } else {
+        updateWorkspaceDetails(newType, newName.trim(), newGoal.trim());
+        setWorkspaceId(newType);
+      }
+      setNewName('');
+      setCreateOpen(false);
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -68,41 +98,84 @@ export const WorkspaceSwitcher: React.FC = () => {
             role="listbox"
             className="absolute left-0 right-0 mt-1.5 z-40 rounded-xl bg-light-surface-container-lowest border border-light-outline-variant shadow-xl p-1.5 space-y-0.5"
           >
-            {workspaceList.map((ws) => {
-              const isSelected = ws.id === workspaceId;
-              return (
-                <button
-                  key={ws.id}
-                  type="button"
-                  role="option"
-                  aria-selected={isSelected}
-                  onClick={() => {
-                    setWorkspaceId(ws.id);
-                    setOpen(false);
-                  }}
-                  className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left transition-colors cursor-pointer ${
-                    isSelected
-                      ? 'bg-light-secondary-container text-light-on-secondary-container'
-                      : 'hover:bg-light-surface-container-low text-light-on-surface'
-                  }`}
-                >
-                  <span className="material-symbols-outlined text-[18px] text-light-primary shrink-0">
-                    {ws.icon}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="text-[12.5px] font-semibold truncate">{ws.displayName}</div>
-                    <div className="text-[11px] text-light-on-surface-variant truncate">
-                      {ws.subtitle}
-                    </div>
-                  </div>
-                  {isSelected && (
-                    <span className="material-symbols-outlined text-[16px] text-light-primary shrink-0">
-                      check
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+            {backendWorkspaces.length > 0
+              ? backendWorkspaces.map((ws) => {
+                  const isSelected = ws.id === activeWorkspaceUuid;
+                  const icon =
+                    ws.type === 'PERSONAL'
+                      ? 'person'
+                      : ws.type === 'AGENCY'
+                        ? 'workspaces'
+                        : 'corporate_fare';
+                  return (
+                    <button
+                      key={ws.id}
+                      type="button"
+                      role="option"
+                      aria-selected={isSelected}
+                      onClick={async () => {
+                        setOpen(false);
+                        await switchBackendWorkspace(ws.id);
+                        await queryClient.invalidateQueries();
+                      }}
+                      className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left transition-colors cursor-pointer ${
+                        isSelected
+                          ? 'bg-light-secondary-container text-light-on-secondary-container'
+                          : 'hover:bg-light-surface-container-low text-light-on-surface'
+                      }`}
+                    >
+                      <span className="material-symbols-outlined text-[18px] text-light-primary shrink-0">
+                        {icon}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[12.5px] font-semibold truncate">{ws.name}</div>
+                        <div className="text-[11px] text-light-on-surface-variant truncate">
+                          {ws.type} • {ws.roleName || ws.roleKey}
+                        </div>
+                      </div>
+                      {isSelected && (
+                        <span className="material-symbols-outlined text-[16px] text-light-primary shrink-0">
+                          check
+                        </span>
+                      )}
+                    </button>
+                  );
+                })
+              : workspaceList.map((ws) => {
+                  const isSelected = ws.id === workspaceId;
+                  return (
+                    <button
+                      key={ws.id}
+                      type="button"
+                      role="option"
+                      aria-selected={isSelected}
+                      onClick={() => {
+                        setWorkspaceId(ws.id);
+                        setOpen(false);
+                      }}
+                      className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left transition-colors cursor-pointer ${
+                        isSelected
+                          ? 'bg-light-secondary-container text-light-on-secondary-container'
+                          : 'hover:bg-light-surface-container-low text-light-on-surface'
+                      }`}
+                    >
+                      <span className="material-symbols-outlined text-[18px] text-light-primary shrink-0">
+                        {ws.icon}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[12.5px] font-semibold truncate">{ws.displayName}</div>
+                        <div className="text-[11px] text-light-on-surface-variant truncate">
+                          {ws.subtitle}
+                        </div>
+                      </div>
+                      {isSelected && (
+                        <span className="material-symbols-outlined text-[16px] text-light-primary shrink-0">
+                          check
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
 
             <div className="border-t border-light-surface-variant pt-1 mt-1">
               <button

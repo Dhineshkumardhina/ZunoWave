@@ -1,6 +1,15 @@
 import React, { useMemo, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { useApp } from '../context/AppContext';
-import { Button, Card } from '../components/ui';
+import { domainApiService } from '../services/domainApiService';
+import {
+  queryKeys,
+  useCreateStrategySlotMutation,
+  useDeleteStrategySlotMutation,
+  useStrategySlotsQuery,
+  useUpdateStrategySlotMutation,
+} from '../hooks/useDomainQueries';
+import { Button, Card, LoadingState } from '../components/ui';
 
 const PILLARS = [
   {
@@ -49,13 +58,83 @@ const AUDIENCE_PROFILES = [
 
 export const StrategyPage: React.FC = () => {
   const {
-    strategyCalendar,
-    addStrategyCalendarItem,
-    updateStrategyCalendarItem,
-    deleteStrategyCalendarItem,
+    activeWorkspaceUuid,
+    strategyCalendar: localCalendar,
+    addStrategyCalendarItem: addLocalSlot,
+    updateStrategyCalendarItem: updateLocalSlot,
+    deleteStrategyCalendarItem: deleteLocalSlot,
     setRoute,
     pushToast,
   } = useApp();
+
+  const slotsQuery = useStrategySlotsQuery(activeWorkspaceUuid);
+  const createSlotMutation = useCreateStrategySlotMutation(activeWorkspaceUuid);
+  const updateSlotMutation = useUpdateStrategySlotMutation(activeWorkspaceUuid);
+  const deleteSlotMutation = useDeleteStrategySlotMutation(activeWorkspaceUuid);
+
+  const strategyCalendar = useMemo(() => {
+    if (!activeWorkspaceUuid) return localCalendar;
+    return (slotsQuery.data?.slots ?? []).map((s) => ({
+      id: s.id,
+      date: s.scheduledDate,
+      platform: (s.platform === 'Reels' || s.platform === 'LinkedIn' ? s.platform : 'YouTube') as
+        | 'YouTube'
+        | 'Reels'
+        | 'LinkedIn',
+      title: s.title,
+      audience: s.audience,
+      pillar: s.pillar ?? undefined,
+      campaign: s.campaign ?? undefined,
+    }));
+  }, [activeWorkspaceUuid, localCalendar, slotsQuery.data?.slots]);
+
+  const addStrategyCalendarItem = (item: {
+    date: string;
+    platform: 'YouTube' | 'Reels' | 'LinkedIn';
+    title: string;
+    audience: string;
+    campaign?: string;
+  }) => {
+    if (activeWorkspaceUuid) {
+      createSlotMutation.mutate(
+        {
+          scheduledDate: item.date,
+          platform: item.platform,
+          title: item.title,
+          audience: item.audience,
+          campaign: item.campaign,
+        },
+        {
+          onSuccess: () => pushToast(`Planned "${item.title}" for ${item.date}`, 'success'),
+          onError: (err) =>
+            pushToast(err instanceof Error ? err.message : 'Failed to create slot.', 'error'),
+        }
+      );
+      return;
+    }
+    addLocalSlot(item);
+  };
+
+  const updateStrategyCalendarItem = (id: string, patch: { title?: string }) => {
+    if (activeWorkspaceUuid) {
+      updateSlotMutation.mutate(
+        { slotId: id, patch },
+        { onSuccess: () => pushToast('Strategy slot updated', 'success') }
+      );
+      return;
+    }
+    updateLocalSlot(id, patch);
+  };
+
+  const deleteStrategyCalendarItem = (id: string) => {
+    if (activeWorkspaceUuid) {
+      deleteSlotMutation.mutate(id, {
+        onSuccess: () => pushToast('Strategy slot removed', 'info'),
+      });
+      return;
+    }
+    deleteLocalSlot(id);
+  };
 
   const [adding, setAdding] = useState(false);
   const [platformFilter, setPlatformFilter] = useState<'All' | 'YouTube' | 'Reels' | 'LinkedIn'>('All');
@@ -66,6 +145,34 @@ export const StrategyPage: React.FC = () => {
   const [newCampaign, setNewCampaign] = useState('Q1 Launch Wave');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState('');
+  const [isGeneratingPlan, setIsGeneratingPlan] = useState(false);
+  const queryClient = useQueryClient();
+
+  const handleGenerateStrategyPlan = async () => {
+    if (!activeWorkspaceUuid) {
+      pushToast('Sign in to a workspace to persist AI strategy plans', 'info');
+      return;
+    }
+    setIsGeneratingPlan(true);
+    try {
+      const res = await domainApiService.generateStrategyPlan(activeWorkspaceUuid, {
+        objective: 'Drive organic discovery and qualified pipeline across key channels',
+        targetAudience: AUDIENCE_PROFILES.map((p) => p.name).join(', '),
+        platforms: ['YouTube', 'Reels', 'LinkedIn'],
+        persistCalendarSlots: true,
+        allowFallback: true,
+      });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.strategy(activeWorkspaceUuid) });
+      pushToast(
+        `Strategy plan generated (${res.executionMode === 'live-ai' ? 'Live Gemini' : 'Deterministic Engine'})`,
+        'success'
+      );
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Failed to generate strategy plan.', 'error');
+    } finally {
+      setIsGeneratingPlan(false);
+    }
+  };
 
   const filteredCalendar = useMemo(() => {
     if (platformFilter === 'All') return strategyCalendar;
@@ -100,6 +207,14 @@ export const StrategyPage: React.FC = () => {
             Convert Research Finding
           </Button>
           <Button
+            variant="outline"
+            icon="auto_awesome"
+            disabled={isGeneratingPlan}
+            onClick={handleGenerateStrategyPlan}
+          >
+            {isGeneratingPlan ? 'Generating Plan…' : 'AI Strategy Plan'}
+          </Button>
+          <Button
             icon="edit_note"
             onClick={() => {
               pushToast('Campaign calendar synced to Script Studio brief', 'success');
@@ -112,6 +227,9 @@ export const StrategyPage: React.FC = () => {
       </div>
 
       {/* 3 Content Pillar Cards */}
+      {activeWorkspaceUuid && slotsQuery.isLoading && (
+        <LoadingState label="Loading strategy calendar…" />
+      )}
       <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {PILLARS.map((pillar) => (
           <Card key={pillar.name}>

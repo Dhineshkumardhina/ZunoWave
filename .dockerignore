@@ -1,0 +1,33 @@
+# Git & local metadata
+.git
+.gitignore
+README.md
+
+# Dependencies & build artifacts (rebuilt cleanly inside multi-stage Docker)
+node_modules
+dist
+dist-server
+build
+.vite
+coverage
+test-results
+playwright-report
+
+# Secrets & environment files (NEVER bake into images)
+.env
+.env.*
+!.env.example
+
+# Local runtime storage & temp files
+.storage
+tmp
+*.log
+*.tmp
+*.temp
+tmp_*.wav
+*.tsbuildinfo
+
+# Docs & test suites not needed in runtime images
+docs
+e2e
+*.md

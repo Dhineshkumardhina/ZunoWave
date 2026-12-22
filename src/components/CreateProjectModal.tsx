@@ -1,8 +1,18 @@
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
+import { useCreateProjectMutation } from '../hooks/useDomainQueries';
 
 export const CreateProjectModal: React.FC = () => {
-  const { createProjectModalOpen, setCreateProjectModalOpen, createProject } = useApp();
+  const {
+    createProjectModalOpen,
+    setCreateProjectModalOpen,
+    createProject,
+    activeWorkspaceUuid,
+    setSelectedProjectId,
+    setRoute,
+    pushToast,
+  } = useApp();
+  const createMutation = useCreateProjectMutation(activeWorkspaceUuid);
 
   const [title, setTitle] = useState('');
   const [format, setFormat] = useState('Product Video');
@@ -16,9 +26,33 @@ export const CreateProjectModal: React.FC = () => {
 
   if (!createProjectModalOpen) return null;
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim()) return;
+    if (!title.trim() || createMutation.isPending) return;
+
+    if (activeWorkspaceUuid) {
+      try {
+        const { project } = await createMutation.mutateAsync({
+          title: title.trim(),
+          format,
+          category: format,
+          platform,
+          ratio,
+          language,
+          brief: brief.trim() || undefined,
+        });
+        setSelectedProjectId(project.id);
+        pushToast(`Created "${project.title}"`, 'success');
+        setTitle('');
+        setBrief('');
+        setCreateProjectModalOpen(false);
+        if (openAfter) setRoute('projects');
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : 'Failed to create project.', 'error');
+      }
+      return;
+    }
+
     createProject({
       title,
       format,

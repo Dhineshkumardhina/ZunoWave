@@ -1,8 +1,12 @@
 import React, { useMemo, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useApp } from '../context/AppContext';
 import { IMAGES } from '../data/seedData';
 import { AssetCategory } from '../types';
+import { type ApiAssetRecord, domainApiService } from '../services/domainApiService';
+import { useAssetsQuery, useCreateAssetMutation } from '../hooks/useDomainQueries';
 import { ImageWithFallback } from '../components/ImageWithFallback';
+import { LoadingState } from '../components/ui';
 
 const CATEGORIES: ('All Assets' | AssetCategory)[] = [
   'All Assets',
@@ -13,14 +17,97 @@ const CATEGORIES: ('All Assets' | AssetCategory)[] = [
   'Brand Assets',
 ];
 
+const UI_TO_API_CAT: Record<AssetCategory, ApiAssetRecord['category']> = {
+  Videos: 'VIDEOS',
+  Images: 'IMAGES',
+  Audio: 'AUDIO',
+  Thumbnails: 'THUMBNAILS',
+  'Brand Assets': 'BRAND_ASSETS',
+};
+
+const API_TO_UI_CAT: Record<ApiAssetRecord['category'], AssetCategory> = {
+  VIDEOS: 'Videos',
+  IMAGES: 'Images',
+  AUDIO: 'Audio',
+  THUMBNAILS: 'Thumbnails',
+  BRAND_ASSETS: 'Brand Assets',
+};
+
 export const AssetLibraryPage: React.FC = () => {
-  const { assets, assetFolders, addAsset } = useApp();
+  const { activeWorkspaceUuid, assets: localAssets, assetFolders, addAsset, pushToast } = useApp();
+  const assetsQuery = useAssetsQuery(activeWorkspaceUuid);
+  const createAssetMutation = useCreateAssetMutation(activeWorkspaceUuid);
+
+  const assets = useMemo(() => {
+    if (!activeWorkspaceUuid) return localAssets;
+    return (assetsQuery.data?.assets ?? []).map((a) => {
+      const uiCat = API_TO_UI_CAT[a.category] ?? 'Videos';
+      return {
+        id: a.id,
+        name: a.name,
+        meta: `${uiCat} • ${a.folderName}`,
+        category: uiCat,
+        folderId: 'fld-1',
+        status: (a.status === 'Approved' ? 'Approved' : 'Pending') as
+          | 'Approved'
+          | 'AI Gen'
+          | 'Mastered'
+          | 'Pending',
+        thumbnail:
+          uiCat === 'Audio'
+            ? IMAGES.thumbPodcastSeries
+            : uiCat === 'Thumbnails'
+              ? IMAGES.thumbAiDocumentary
+              : uiCat === 'Brand Assets'
+                ? IMAGES.thumbBrandCampaign
+                : IMAGES.thumbProductLaunch,
+      };
+    });
+  }, [activeWorkspaceUuid, assetsQuery.data?.assets, localAssets]);
+
   const [category, setCategory] = useState<'All Assets' | AssetCategory>('All Assets');
   const [folderFilter, setFolderFilter] = useState<string | null>(null);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [newName, setNewName] = useState('');
   const [newCat, setNewCat] = useState<AssetCategory>('Videos');
   const [newFolder, setNewFolder] = useState('fld-1');
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [uploadingMedia, setUploadingMedia] = useState(false);
+  const queryClient = useQueryClient();
+
+  const mediaQuery = useQuery({
+    queryKey: ['media', 'assets', activeWorkspaceUuid],
+    queryFn: () => domainApiService.listMediaAssets(activeWorkspaceUuid!),
+    enabled: Boolean(activeWorkspaceUuid),
+  });
+
+  const handleRealFileUpload = async (file: File) => {
+    if (!activeWorkspaceUuid) return;
+    setUploadingMedia(true);
+    try {
+      const arrayBuf = await file.arrayBuffer();
+      const bytes = new Uint8Array(arrayBuf);
+      let binary = '';
+      for (let i = 0; i < bytes.byteLength; i++) {
+        binary += String.fromCharCode(bytes[i]);
+      }
+      const contentBase64 = btoa(binary);
+      const res = await domainApiService.uploadMediaAsset(activeWorkspaceUuid, {
+        filename: file.name,
+        declaredMimeType: file.type || undefined,
+        contentBase64,
+      });
+      await queryClient.invalidateQueries({ queryKey: ['media', 'assets', activeWorkspaceUuid] });
+      pushToast(`Uploaded & verified "${res.asset.originalName}" (${res.asset.mediaType})`, 'success');
+      setSelectedFile(null);
+      setNewName('');
+      setUploadOpen(false);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Media upload failed.', 'error');
+    } finally {
+      setUploadingMedia(false);
+    }
+  };
 
   const filtered = useMemo(() => {
     return assets.filter((item) => {
@@ -33,6 +120,25 @@ export const AssetLibraryPage: React.FC = () => {
   const handleUpload = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newName.trim()) return;
+    if (activeWorkspaceUuid) {
+      createAssetMutation.mutate(
+        {
+          name: newName.trim(),
+          category: UI_TO_API_CAT[newCat],
+          folderName: assetFolders.find((f) => f.id === newFolder)?.name || 'General',
+        },
+        {
+          onSuccess: () => {
+            pushToast(`Registered "${newName.trim()}" in workspace Asset Library`, 'success');
+            setNewName('');
+            setUploadOpen(false);
+          },
+          onError: (err) =>
+            pushToast(err instanceof Error ? err.message : 'Failed to register asset.', 'error'),
+        }
+      );
+      return;
+    }
     addAsset({
       name: newName.trim(),
       meta: `${newCat} • Studio Upload`,
@@ -133,6 +239,9 @@ export const AssetLibraryPage: React.FC = () => {
       </section>
 
       {/* Asset Cards Grid */}
+      {activeWorkspaceUuid && assetsQuery.isLoading && (
+        <LoadingState label="Loading workspace assets…" />
+      )}
       <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {filtered.map((asset) => {
           const badge =
@@ -202,6 +311,26 @@ export const AssetLibraryPage: React.FC = () => {
               </button>
             </div>
             <div>
+              <label className="block text-[12px] font-semibold mb-1">
+                Media File (Validated Upload)
+              </label>
+              <input
+                type="file"
+                accept=".mp4,.mov,.webm,.mp3,.wav,.aac,.png,.jpg,.jpeg,.webp,.srt,.vtt"
+                onChange={(e) => {
+                  const f = e.target.files?.[0] ?? null;
+                  setSelectedFile(f);
+                  if (f && !newName) setNewName(f.name);
+                }}
+                className="w-full text-[12.5px] file:mr-3 file:px-3 file:py-1.5 file:rounded-lg file:border-0 file:bg-light-secondary-container file:text-light-on-secondary-container file:font-semibold"
+              />
+              {activeWorkspaceUuid && mediaQuery.data?.assets && (
+                <div className="mt-1 text-[11.5px] text-light-on-surface-variant">
+                  {mediaQuery.data.assets.length} verified media object(s) in workspace vault
+                </div>
+              )}
+            </div>
+            <div>
               <label className="block text-[12px] font-semibold mb-1">Filename</label>
               <input
                 type="text"
@@ -251,8 +380,20 @@ export const AssetLibraryPage: React.FC = () => {
                 Cancel
               </button>
               <button
+                type="button"
+                disabled={uploadingMedia}
+                onClick={() => {
+                  if (selectedFile && activeWorkspaceUuid) {
+                    void handleRealFileUpload(selectedFile);
+                  }
+                }}
+                className={selectedFile && activeWorkspaceUuid ? 'px-4 py-2 rounded-lg bg-light-primary text-light-on-primary text-[13px] font-medium' : 'hidden'}
+              >
+                {uploadingMedia ? 'Uploading…' : 'Upload Media'}
+              </button>
+              <button
                 type="submit"
-                className="px-4 py-2 rounded-lg bg-light-primary text-light-on-primary text-[13px] font-medium"
+                className={selectedFile && activeWorkspaceUuid ? 'hidden' : 'px-4 py-2 rounded-lg bg-light-primary text-light-on-primary text-[13px] font-medium'}
               >
                 Save Asset
               </button>

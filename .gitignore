@@ -3,6 +3,7 @@ node_modules/
 
 # Build outputs
 dist/
+dist-server/
 build/
 .vite/
 server.js
@@ -24,6 +25,8 @@ yarn-debug.log*
 yarn-error.log*
 *.tmp
 *.temp
+tmp_*.wav
+.storage/
 
 # OS files
 .DS_Store

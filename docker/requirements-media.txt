@@ -1,0 +1,2 @@
+# Deterministic Python media & frame quality dependencies
+numpy>=1.26.0,<3.0.0

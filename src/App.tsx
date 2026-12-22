@@ -4,6 +4,7 @@
  */
 
 import React, { Suspense, lazy } from 'react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AppProvider, useApp } from './context/AppContext';
 import { AppShell } from './components/AppShell';
 import { CreateProjectModal } from './components/CreateProjectModal';
@@ -101,9 +102,17 @@ const ActiveView: React.FC = () => {
 };
 
 const RootRouter: React.FC = () => {
-  const { route, setRoute } = useApp();
+  const { route, setRoute, authSession, authLoading } = useApp();
 
-  if (route === 'auth') {
+  if (authLoading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-light-surface-container-low">
+        <LoadingState label="Verifying session…" />
+      </div>
+    );
+  }
+
+  if (!authSession.authenticated || route === 'auth') {
     return (
       <ErrorBoundary resetKey={route} scopeLabel="Authentication" onNavigateHome={() => setRoute('overview')}>
         <Suspense fallback={<LoadingState label="Loading authentication…" />}>
@@ -130,12 +139,24 @@ const RootRouter: React.FC = () => {
   );
 };
 
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      staleTime: 15_000,
+      retry: 1,
+      refetchOnWindowFocus: false,
+    },
+  },
+});
+
 export default function App() {
   return (
     <ErrorBoundary scopeLabel="ZunoWave">
-      <AppProvider>
-        <RootRouter />
-      </AppProvider>
+      <QueryClientProvider client={queryClient}>
+        <AppProvider>
+          <RootRouter />
+        </AppProvider>
+      </QueryClientProvider>
     </ErrorBoundary>
   );
 }

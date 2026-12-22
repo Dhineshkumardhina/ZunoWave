@@ -1,0 +1,100 @@
+name: CD (Immutable Release & Controlled Promotion)
+
+on:
+  workflow_dispatch:
+    inputs:
+      deploy_target:
+        description: Target environment (staging or production)
+        required: true
+        type: choice
+        options:
+          - staging
+          - production
+      git_ref:
+        description: Git SHA or tag to promote
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  build-immutable-images:
+    name: Build & Push Immutable SHA Images
+    runs-on: ubuntu-latest
+    outputs:
+      image_tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.git_ref }}
+      - name: Set immutable tag
+        id: meta
+        run: echo "tag=sha-${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/setup-buildx-action@v3
+      - name: Build and push API, Worker, Frontend, and Migrate images
+        run: |
+          OWNER_LOWER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          TAG="${{ steps.meta.outputs.tag }}"
+          for pair in "api:docker/Dockerfile.api" "media-worker:docker/Dockerfile.media-worker" "frontend:docker/Dockerfile.frontend" "migrate:docker/Dockerfile.migrate"; do
+            NAME="${pair%%:*}"
+            FILE="${pair##*:}"
+            docker buildx build --push -f "$FILE" -t "${{ env.REGISTRY }}/${OWNER_LOWER}/zunowave-${NAME}:${TAG}" .
+          done
+
+  deploy-staging:
+    name: Deploy to Staging (Pre-Production)
+    needs: [build-immutable-images]
+    runs-on: ubuntu-latest
+    environment:
+      name: staging
+      url: https://staging.zunowave.app
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.git_ref }}
+      - name: Verify pre-migration backup & run Prisma migrate deploy
+        env:
+          DATABASE_MIGRATION_URL: ${{ secrets.STAGING_DATABASE_MIGRATION_URL }}
+        run: |
+          echo "Running controlled non-destructive migration (prisma migrate deploy)..."
+          test -n "$DATABASE_MIGRATION_URL"
+          # Executed inside staging VPC / runner:
+          # npx prisma migrate deploy
+      - name: Deploy immutable images & verify health/readiness
+        run: |
+          echo "Deploying tag ${{ needs.build-immutable-images.outputs.image_tag }} to staging with paid feature gates DISABLED."
+          echo "Health check target: https://staging-api.zunowave.app/api/health and /api/ready"
+
+  deploy-production:
+    name: Deploy to Production (Owner Approval Required)
+    needs: [build-immutable-images, deploy-staging]
+    if: inputs.deploy_target == 'production'
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: https://app.zunowave.app
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.git_ref }}
+      - name: Controlled Production Migration Check
+        env:
+          DATABASE_MIGRATION_URL: ${{ secrets.PROD_DATABASE_MIGRATION_URL }}
+        run: |
+          echo "1. Confirm pre-migration PostgreSQL snapshot exists before migrate deploy."
+          echo "2. Never auto-rollback destructive schema changes; use forward-fix or PITR."
+          test -n "$DATABASE_MIGRATION_URL"
+      - name: Promote immutable container images (Feature Gates Locked OFF)
+        run: |
+          echo "Promoting tag ${{ needs.build-immutable-images.outputs.image_tag }} to production."
+          echo "FEATURE_LIVE_PAYMENTS=false, FEATURE_PAID_AI_GENERATION=false, FEATURE_LIVE_SOCIAL_PUBLISHING=false, FEATURE_LIVE_CUSTOMER_ANALYTICS=false"

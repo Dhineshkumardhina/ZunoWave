@@ -2,21 +2,96 @@ import React, { useMemo, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { aiService } from '../services/aiService';
 import { mockScriptProvider } from '../services/mockAiProviders';
+import {
+  useCreateScriptSceneMutation,
+  useDeleteScriptSceneMutation,
+  useProjectsQuery,
+  useScriptScenesQuery,
+  useUpdateScriptSceneMutation,
+} from '../hooks/useDomainQueries';
 import { countWords, estimateReadSeconds } from '../utils/formatters';
-import { Button } from '../components/ui';
+import { Button, LoadingState } from '../components/ui';
 
 export const ScriptStudioPage: React.FC = () => {
   const {
-    scriptScenes,
+    activeWorkspaceUuid,
+    selectedProjectId,
+    scriptScenes: localScenes,
     scriptVersion,
-    updateScriptScene,
-    addScriptScene,
-    deleteScriptScene,
+    updateScriptScene: updateLocalScene,
+    addScriptScene: addLocalScene,
+    deleteScriptScene: deleteLocalScene,
     saveScriptVersion,
     replaceScriptScenes,
     setRoute,
     pushToast,
   } = useApp();
+
+  const projectsQuery = useProjectsQuery(activeWorkspaceUuid);
+  const activeProjectId = useMemo(() => {
+    if (!activeWorkspaceUuid) return null;
+    const list = projectsQuery.data?.projects ?? [];
+    if (list.length === 0) return null;
+    return list.find((p) => p.id === selectedProjectId)?.id ?? list[0].id;
+  }, [activeWorkspaceUuid, projectsQuery.data?.projects, selectedProjectId]);
+
+  const scenesQuery = useScriptScenesQuery(activeWorkspaceUuid, activeProjectId);
+  const createSceneMutation = useCreateScriptSceneMutation(activeWorkspaceUuid, activeProjectId);
+  const updateSceneMutation = useUpdateScriptSceneMutation(activeWorkspaceUuid, activeProjectId);
+  const deleteSceneMutation = useDeleteScriptSceneMutation(activeWorkspaceUuid, activeProjectId);
+
+  const scriptScenes = useMemo(() => {
+    if (!activeWorkspaceUuid || !activeProjectId) return localScenes;
+    return (scenesQuery.data?.scenes ?? []).map((s) => ({
+      id: s.id,
+      indexLabel: s.indexLabel,
+      timeRange: s.timeRange,
+      title: s.title,
+      visualDirection: s.visualDirection,
+      narration: s.narration,
+      dialogue: s.dialogue ?? undefined,
+    }));
+  }, [activeProjectId, activeWorkspaceUuid, localScenes, scenesQuery.data?.scenes]);
+
+  const addScriptScene = () => {
+    if (activeWorkspaceUuid && activeProjectId) {
+      const nextNum = scriptScenes.length + 1;
+      createSceneMutation.mutate(
+        {
+          indexLabel: `SCENE ${String(nextNum).padStart(2, '0')}`,
+          timeRange: '00:00–00:30',
+          title: `Scene ${nextNum}`,
+          visualDirection: 'Describe camera framing, screen capture, or B-roll cues.',
+          narration: 'Draft narration for this scene.',
+        },
+        {
+          onSuccess: () => pushToast('Added new script scene', 'success'),
+          onError: (err) =>
+            pushToast(err instanceof Error ? err.message : 'Failed to add scene.', 'error'),
+        }
+      );
+      return;
+    }
+    addLocalScene();
+  };
+
+  const updateScriptScene = (id: string, patch: Partial<(typeof scriptScenes)[number]>) => {
+    if (activeWorkspaceUuid && activeProjectId) {
+      updateSceneMutation.mutate({ sceneId: id, patch });
+      return;
+    }
+    updateLocalScene(id, patch);
+  };
+
+  const deleteScriptScene = (id: string) => {
+    if (activeWorkspaceUuid && activeProjectId) {
+      deleteSceneMutation.mutate(id, {
+        onSuccess: () => pushToast('Scene deleted', 'info'),
+      });
+      return;
+    }
+    deleteLocalScene(id);
+  };
 
   const [template, setTemplate] = useState('Product Launch Film');
   const [tone, setTone] = useState('Authoritative & Clear');
@@ -58,8 +133,30 @@ export const ScriptStudioPage: React.FC = () => {
         setInstruction('');
         pushToast('Mock script draft applied (not live Gemini)', 'info');
       } else {
-        const result = await aiService.reviseScript(promptText, scriptScenes, config);
-        replaceScriptScenes(result.updatedScenes, 'v2.5 AI Saved');
+        const result = await aiService.reviseScript(
+          promptText,
+          scriptScenes,
+          config,
+          activeWorkspaceUuid ?? undefined
+        );
+        if (activeWorkspaceUuid && activeProjectId) {
+          for (const scene of result.updatedScenes) {
+            if (scriptScenes.some((existing) => existing.id === scene.id)) {
+              updateSceneMutation.mutate({
+                sceneId: scene.id,
+                patch: {
+                  title: scene.title,
+                  timeRange: scene.timeRange,
+                  visualDirection: scene.visualDirection,
+                  narration: scene.narration,
+                  dialogue: scene.dialogue,
+                },
+              });
+            }
+          }
+        } else {
+          replaceScriptScenes(result.updatedScenes, 'v2.5 AI Saved');
+        }
         setLastSummary(result.summary);
         setInstruction('');
         pushToast('Live Gemini revision applied to Script Studio', 'success');
@@ -134,6 +231,14 @@ export const ScriptStudioPage: React.FC = () => {
 
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         <div className="xl:col-span-8 space-y-4">
+          {activeWorkspaceUuid && scenesQuery.isLoading && (
+            <LoadingState label="Loading project script scenes…" />
+          )}
+          {activeWorkspaceUuid && !scenesQuery.isLoading && !activeProjectId && (
+            <div className="p-5 rounded-2xl bg-light-surface-container-lowest border border-light-outline-variant/60 text-[13px] text-light-on-surface-variant">
+              Create a project first in My Projects to save script scenes to PostgreSQL.
+            </div>
+          )}
           {scriptScenes.map((scene) => {
             const sceneWords = countWords(scene.narration) + countWords(scene.dialogue || '');
             return (

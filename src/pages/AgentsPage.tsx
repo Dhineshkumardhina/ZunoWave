@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useApp } from '../context/AppContext';
+import { domainApiService } from '../services/domainApiService';
 import { AgentStatus } from '../types';
 import { Button, Modal, ProgressBar, StatusBadge } from '../components/ui';
 
@@ -15,8 +17,66 @@ const HANDOFF_STAGES = [
 ];
 
 export const AgentsPage: React.FC = () => {
-  const { agents, toggleAgentEnabled, triggerAgentRun } = useApp();
+  const { agents, toggleAgentEnabled, triggerAgentRun, activeWorkspaceUuid, selectedProjectId, pushToast } =
+    useApp();
   const [selectedAgent, setSelectedAgent] = useState<AgentStatus | null>(null);
+  const [isRunningWorkflow, setIsRunningWorkflow] = useState(false);
+  const queryClient = useQueryClient();
+
+  const runsQuery = useQuery({
+    queryKey: ['orchestration', 'runs', activeWorkspaceUuid],
+    queryFn: () => domainApiService.listOrchestrationRuns(activeWorkspaceUuid!),
+    enabled: Boolean(activeWorkspaceUuid),
+  });
+  const latestRun = runsQuery.data?.runs[0] ?? null;
+
+  const refreshRuns = async () => {
+    if (!activeWorkspaceUuid) return;
+    await queryClient.invalidateQueries({
+      queryKey: ['orchestration', 'runs', activeWorkspaceUuid],
+    });
+  };
+
+  const handleRunOrchestration = async () => {
+    if (!activeWorkspaceUuid) {
+      pushToast('Sign in to a workspace to execute the backend orchestrator', 'info');
+      return;
+    }
+    setIsRunningWorkflow(true);
+    try {
+      const res = await domainApiService.createOrchestrationRun(activeWorkspaceUuid, {
+        projectId: selectedProjectId || null,
+        objective: 'Produce an approved multi-channel launch script with brand QA',
+        platform: 'YouTube',
+        format: 'YouTube Script',
+        allowFallback: true,
+        autoStart: true,
+      });
+      await refreshRuns();
+      pushToast(
+        `Orchestration run ${res.run.status} (${res.run.executionMode})`,
+        'success'
+      );
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Orchestration failed.', 'error');
+    } finally {
+      setIsRunningWorkflow(false);
+    }
+  };
+
+  const handleReviewRun = async (decision: 'APPROVE' | 'REJECT') => {
+    if (!activeWorkspaceUuid || !latestRun) return;
+    try {
+      await domainApiService.reviewOrchestrationRun(activeWorkspaceUuid, latestRun.id, {
+        decision,
+        note: `Reviewed in AI Agent Control Center (${decision})`,
+      });
+      await refreshRuns();
+      pushToast(`Workflow run ${decision === 'APPROVE' ? 'approved' : 'rejected'}`, 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Review action failed.', 'error');
+    }
+  };
 
   const badgeTone = (status: string) => {
     switch (status) {
@@ -42,7 +102,35 @@ export const AgentsPage: React.FC = () => {
             Inspect task handoffs, assigned projects, and controls across 9 orchestration roles.
           </p>
         </div>
-        <StatusBadge label="Mock Orchestration Preview • 9 Agents" tone="warning" dot />
+        <div className="flex flex-wrap items-center gap-2">
+          <StatusBadge
+            label={
+              latestRun
+                ? `Orchestrator: ${latestRun.status} • 7 Specialist Agents`
+                : 'Mock Orchestration Preview • 9 Agents'
+            }
+            tone={latestRun ? 'success' : 'warning'}
+            dot
+          />
+          <Button
+            size="sm"
+            icon="play_arrow"
+            disabled={isRunningWorkflow}
+            onClick={handleRunOrchestration}
+          >
+            {isRunningWorkflow ? 'Running DAG…' : 'Run Workflow'}
+          </Button>
+          {latestRun?.status === 'AWAITING_APPROVAL' && (
+            <>
+              <Button size="sm" variant="outline" onClick={() => handleReviewRun('APPROVE')}>
+                Approve Output
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => handleReviewRun('REJECT')}>
+                Reject
+              </Button>
+            </>
+          )}
+        </div>
       </div>
 
       {/* Honest Orchestration Banner */}

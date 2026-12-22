@@ -1,5 +1,5 @@
 import { ResearchChatMessage, ResearchFinding, ScriptConfig, ScriptScene } from '../types';
-import { postJson } from './apiClient';
+import { getJson, postJson } from './apiClient';
 
 interface DiscoverResponse {
   findings: ResearchFinding[];
@@ -14,10 +14,31 @@ interface ScriptRevisionResponse {
   summary?: string;
 }
 
+export interface WorkspaceAiUsageResponse {
+  model: string;
+  providerConfigured: boolean;
+  dailyLimit: number;
+  usedToday: number;
+  remainingToday: number;
+}
+
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function resolveAiPath(endpoint: 'research' | 'script', workspaceId?: string): string {
+  if (workspaceId && UUID_REGEX.test(workspaceId)) {
+    return `/api/v1/workspaces/${workspaceId}/ai/${endpoint}`;
+  }
+  return `/api/ai/${endpoint}`;
+}
+
 export const aiService = {
-  async discoverOpportunities(prompt: string): Promise<ResearchFinding[]> {
+  async discoverOpportunities(
+    prompt: string,
+    workspaceId?: string
+  ): Promise<ResearchFinding[]> {
     const data = await postJson<{ mode: 'discover'; prompt: string }, DiscoverResponse>(
-      '/api/ai/research',
+      resolveAiPath('research', workspaceId),
       { mode: 'discover', prompt }
     );
     if (!Array.isArray(data.findings)) {
@@ -28,12 +49,13 @@ export const aiService = {
 
   async sendResearchChat(
     prompt: string,
-    history: ResearchChatMessage[]
+    history: ResearchChatMessage[],
+    workspaceId?: string
   ): Promise<string> {
     const data = await postJson<
       { mode: 'chat'; prompt: string; history: ResearchChatMessage[] },
       ChatResponse
-    >('/api/ai/research', {
+    >(resolveAiPath('research', workspaceId), {
       mode: 'chat',
       prompt,
       history,
@@ -47,12 +69,13 @@ export const aiService = {
   async reviseScript(
     instruction: string,
     scenes: ScriptScene[],
-    config: ScriptConfig
+    config: ScriptConfig,
+    workspaceId?: string
   ): Promise<{ updatedScenes: ScriptScene[]; summary: string }> {
     const data = await postJson<
       { instruction: string; scenes: ScriptScene[]; config: ScriptConfig },
       ScriptRevisionResponse
-    >('/api/ai/script', { instruction, scenes, config });
+    >(resolveAiPath('script', workspaceId), { instruction, scenes, config });
     if (!Array.isArray(data.updatedScenes)) {
       throw new Error('Script revision endpoint returned an invalid payload.');
     }
@@ -60,5 +83,9 @@ export const aiService = {
       updatedScenes: data.updatedScenes,
       summary: data.summary || 'Revision applied across scenes.',
     };
+  },
+
+  async getWorkspaceUsage(workspaceId: string): Promise<WorkspaceAiUsageResponse> {
+    return getJson<WorkspaceAiUsageResponse>(`/api/v1/workspaces/${workspaceId}/ai/usage`);
   },
 };

@@ -1,312 +1,311 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useApp } from '../context/AppContext';
-import { IMAGES } from '../data/seedData';
-import { SocialChannel } from '../types';
-import { ImageWithFallback } from '../components/ImageWithFallback';
-import { Button, Card, CardHeader, FieldLabel, Input, Modal, Select, StatusBadge, Textarea } from '../components/ui';
+import { domainApiService } from '../services/domainApiService';
+import {
+  publishingApi,
+  type PlatformVariantItem,
+  type PublishedHistoryItem,
+  type PublishingJobItem,
+  type PublishingNotificationItem,
+  type PublishingScheduleItem,
+  type RecurringPolicyItem,
+} from '../services/publishingApi';
+import { qualityIntelligenceApi, type MediaQualityAssessmentItem } from '../services/qualityIntelligenceApi';
+import {
+  socialAccountsApi,
+  type SocialConnectionItem,
+  type SocialPlatformInfo,
+} from '../services/socialAccountsApi';
+import { ContentCalendarTab } from '../components/publishing/ContentCalendarTab';
+import { PublishingComposerTab } from '../components/publishing/PublishingComposerTab';
+import { PublishingQueueTab } from '../components/publishing/PublishingQueueTab';
+import { SocialAccountsTab } from '../components/publishing/SocialAccountsTab';
+import { Button, Card, EmptyState, LoadingState, StatusBadge, Tabs } from '../components/ui';
+
+type PublishingTabId = 'composer' | 'calendar' | 'queue' | 'accounts';
 
 export const PublishingPage: React.FC = () => {
-  const {
-    socialChannels,
-    scheduledPosts,
-    addScheduledPost,
-    deleteScheduledPost,
-    reviewStatus,
-    setRoute,
-  } = useApp();
+  const { activeWorkspaceUuid, reviewStatus, setRoute, pushToast } = useApp();
 
-  const [deliverable, setDeliverable] = useState('Founders Uncut Ep. 12');
-  const [channel, setChannel] = useState('YouTube');
-  const [schedule, setSchedule] = useState('Dec 22, 10:00');
-  const [caption, setCaption] = useState(
-    'How lean startup teams organize 7-stage video production with human review checkpoints. #ZunoWave #ContentOps'
+  const [activeTab, setActiveTab] = useState<PublishingTabId>('composer');
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [projects, setProjects] = useState<Array<{ id: string; title: string }>>([]);
+  const [selectedProjectId, setSelectedProjectId] = useState<string>('');
+  const [variants, setVariants] = useState<PlatformVariantItem[]>([]);
+  const [platforms, setPlatforms] = useState<SocialPlatformInfo[]>([]);
+  const [connections, setConnections] = useState<SocialConnectionItem[]>([]);
+  const [selectedConnectionIds, setSelectedConnectionIds] = useState<Record<string, string>>({});
+  const [jobs, setJobs] = useState<PublishingJobItem[]>([]);
+  const [schedules, setSchedules] = useState<PublishingScheduleItem[]>([]);
+  const [notifications, setNotifications] = useState<PublishingNotificationItem[]>([]);
+  const [history, setHistory] = useState<PublishedHistoryItem[]>([]);
+  const [policies, setPolicies] = useState<RecurringPolicyItem[]>([]);
+  const [qualityAssessments, setQualityAssessments] = useState<MediaQualityAssessmentItem[]>([]);
+
+  const loadPublishingData = useCallback(async () => {
+    if (!activeWorkspaceUuid) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const [projRes, platRes, connRes, jobsRes, calRes, notifRes, histRes, polRes] =
+        await Promise.all([
+          domainApiService.listProjects(activeWorkspaceUuid),
+          socialAccountsApi.listPlatforms(activeWorkspaceUuid),
+          socialAccountsApi.listConnections(activeWorkspaceUuid),
+          publishingApi.listJobs(activeWorkspaceUuid),
+          publishingApi.getCalendar(activeWorkspaceUuid),
+          publishingApi.getNotifications(activeWorkspaceUuid),
+          publishingApi.listHistory(activeWorkspaceUuid),
+          publishingApi.listRecurringPolicies(activeWorkspaceUuid),
+        ]);
+
+      const projList = projRes.projects.map((p) => ({ id: p.id, title: p.title }));
+      setProjects(projList);
+      setPlatforms(platRes.platforms);
+      setConnections(connRes.connections);
+      setJobs(jobsRes.jobs);
+      setSchedules(calRes.schedules);
+      setNotifications(notifRes.notifications);
+      setHistory(histRes.history);
+      setPolicies(polRes.policies);
+
+      const activeProjId = selectedProjectId || projList[0]?.id || '';
+      if (activeProjId && activeProjId !== selectedProjectId) {
+        setSelectedProjectId(activeProjId);
+      }
+
+      if (activeProjId) {
+        const varRes = await publishingApi.listProjectVariants(activeWorkspaceUuid, activeProjId);
+        setVariants(varRes.variants);
+        const firstAssetId = varRes.variants.find((v) => v.mediaAssetId)?.mediaAssetId;
+        if (firstAssetId) {
+          const qaRes = await qualityIntelligenceApi
+            .getAssetQualityHistory(activeWorkspaceUuid, firstAssetId)
+            .catch(() => ({ history: [] as MediaQualityAssessmentItem[] }));
+          setQualityAssessments(qaRes.history);
+        } else {
+          setQualityAssessments([]);
+        }
+      } else {
+        setVariants([]);
+        setQualityAssessments([]);
+      }
+    } catch (err) {
+      setLoadError(
+        err instanceof Error ? err.message : 'Failed to load Publishing Studio data.'
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [activeWorkspaceUuid, selectedProjectId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const t = window.setTimeout(() => {
+      if (!cancelled) void loadPublishingData();
+    }, 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(t);
+    };
+  }, [loadPublishingData]);
+
+  const approvedVariantCount = useMemo(
+    () => variants.filter((v) => v.approvalStatus === 'APPROVED').length,
+    [variants]
   );
-  const [selectedChannel, setSelectedChannel] = useState<SocialChannel | null>(null);
-  const [confirmOpen, setConfirmOpen] = useState(false);
+  const authorizedJobCount = useMemo(
+    () =>
+      jobs.filter(
+        (j) =>
+          j.status === 'AUTHORIZED' ||
+          j.status === 'SCHEDULED' ||
+          j.status === 'PUBLISHED' ||
+          j.status === 'UPLOADING' ||
+          j.status === 'PLATFORM_PROCESSING'
+      ).length,
+    [jobs]
+  );
+  const activeConnCount = useMemo(
+    () => connections.filter((c) => c.status === 'ACTIVE').length,
+    [connections]
+  );
 
-  const isLocked = reviewStatus !== 'approved';
+  const pipelineStages = [
+    { label: 'Content Creation', done: projects.length > 0 },
+    { label: 'Media Production', done: projects.length > 0 },
+    { label: 'Quality Assessment', done: qualityAssessments.length > 0 },
+    { label: 'Human Content Approval', done: reviewStatus === 'approved' || approvedVariantCount > 0 },
+    { label: 'Platform Optimization', done: variants.length > 0 },
+    { label: 'Publishing Authorization', done: authorizedJobCount > 0 },
+    { label: 'Scheduling', done: schedules.length > 0 },
+    { label: 'External Publishing', done: jobs.some((j) => j.status === 'PUBLISHED') },
+    { label: 'Publishing History', done: history.length > 0 },
+  ];
 
-  const handleOpenConfirm = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (isLocked || !deliverable.trim() || !caption.trim()) return;
-    setConfirmOpen(true);
-  };
-
-  const handleConfirmedSave = () => {
-    addScheduledPost({
-      deliverable: deliverable.trim(),
-      channel,
-      schedule,
-      status: 'Draft',
-      caption: caption.trim(),
-      thumbnail: IMAGES.thumbPodcastSeries,
-    });
-    setConfirmOpen(false);
-  };
+  if (!activeWorkspaceUuid) {
+    return (
+      <EmptyState
+        icon="publish"
+        title="No Workspace Selected"
+        description="Select or create a workspace to manage social accounts, publishing, and scheduling."
+      />
+    );
+  }
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="font-headline text-[24px] text-light-on-surface">Publishing Center</h1>
-        <p className="text-[13.5px] text-light-on-surface-variant">
-          Prepare platform captions, review thumbnails, and stage local release plans before connecting OAuth.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 className="font-headline text-[24px] text-light-on-surface">Publishing Studio</h1>
+          <p className="text-[13.5px] text-light-on-surface-variant">
+            Manage OAuth social accounts, compose platform-specific releases, schedule in your
+            timezone, and monitor real backend publishing jobs.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <StatusBadge
+            label={`${activeConnCount} Active Account(s)`}
+            tone={activeConnCount > 0 ? 'success' : 'warning'}
+          />
+          <Button size="sm" variant="outline" icon="refresh" onClick={() => void loadPublishingData()}>
+            Refresh
+          </Button>
+        </div>
       </div>
 
-      {/* Approval Gate & Honest Integration Banner */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-        <div
-          className={`p-4 rounded-2xl border flex items-start justify-between gap-3 text-[13px] ${
-            isLocked
-              ? 'bg-warning-container/60 border-warning/40 text-on-warning-container'
-              : 'bg-success-container/60 border-success/40 text-on-success-container'
-          }`}
-        >
-          <div className="flex items-start gap-2.5">
-            <span className="material-symbols-outlined text-[20px] mt-0.5 shrink-0">
-              {isLocked ? 'lock' : 'lock_open'}
+      {/* 9-Stage Production Pipeline Strip */}
+      <Card className="p-4">
+        <div className="flex items-center justify-between mb-2.5">
+          <span className="text-[12px] font-semibold uppercase tracking-wider text-light-on-surface-variant">
+            Production & Distribution Pipeline
+          </span>
+          <span className="text-[11.5px] text-light-on-surface-variant">
+            Content Approval & Publishing Authorization are enforced separately
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
+          {pipelineStages.map((stage, idx) => (
+            <React.Fragment key={stage.label}>
+              <span
+                className={`px-2.5 py-1 rounded-full border font-medium ${
+                  stage.done
+                    ? 'bg-success-container/60 border-success/30 text-on-success-container'
+                    : 'bg-light-surface-container-low border-light-outline-variant text-light-on-surface-variant'
+                }`}
+              >
+                {stage.label}
+              </span>
+              {idx < pipelineStages.length - 1 && (
+                <span className="text-light-on-surface-variant">→</span>
+              )}
+            </React.Fragment>
+          ))}
+        </div>
+      </Card>
+
+      {/* Alerts / Notifications Banner */}
+      {notifications.length > 0 && (
+        <div className="p-3.5 rounded-2xl bg-light-surface-container-low border border-light-outline-variant flex items-center justify-between gap-3 text-[12.5px]">
+          <div className="flex items-center gap-2">
+            <span className="material-symbols-outlined text-[18px] text-primary">
+              notifications_active
             </span>
-            <div>
-              <div className="font-semibold">
-                {isLocked
-                  ? 'Publishing Locked — Human Approval Required'
-                  : 'Human Approval Verified for Draft Queue'}
-              </div>
-              <div className="text-[12px] opacity-90 mt-0.5">
-                {isLocked
-                  ? 'Approve Founders Uncut Ep. 12 inside Review & Approval before staging new drafts.'
-                  : 'Explicit user confirmation is still required before saving a draft release plan.'}
-              </div>
-            </div>
+            <span>
+              <strong>Latest Alert:</strong> {notifications[0].message}
+            </span>
           </div>
-          {isLocked && (
-            <Button size="sm" variant="outline" onClick={() => setRoute('approval')}>
-              Go to Review
-            </Button>
-          )}
+          <StatusBadge label={notifications[0].type} tone="info" />
         </div>
+      )}
 
-        <div className="p-4 rounded-2xl bg-info-container/60 border border-info/30 text-on-info-container flex items-start gap-2.5 text-[13px]">
-          <span className="material-symbols-outlined text-[20px] mt-0.5 shrink-0">info</span>
-          <div>
-            <div className="font-semibold">Mock Social Integrations Only</div>
-            <div className="text-[12px] opacity-90 mt-0.5">
-              External accounts are not connected and no post is published to any real social
-              platform from this prototype.
-            </div>
-          </div>
+      {loadError && (
+        <div className="p-4 rounded-2xl bg-error-container/60 border border-light-error/30 text-on-error-container flex items-center justify-between gap-3 text-[13px]">
+          <span>{loadError}</span>
+          <Button size="sm" variant="outline" onClick={() => void loadPublishingData()}>
+            Retry
+          </Button>
         </div>
-      </div>
+      )}
 
-      {/* 5 Social Channel Cards */}
-      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
-        {socialChannels.map((ch) => (
-          <Card key={ch.id} className="p-4 flex flex-col justify-between gap-3">
-            <div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[14px] font-semibold text-light-on-surface">{ch.name}</span>
-                <StatusBadge
-                  label={ch.status}
-                  tone={ch.status === 'OAuth Required' ? 'warning' : 'neutral'}
-                />
-              </div>
-              <div className="text-[12px] text-light-on-surface-variant mt-1 truncate">
-                {ch.handle}
-              </div>
-            </div>
-            <Button
-              variant="outline"
-              size="sm"
-              className="w-full"
-              onClick={() => setSelectedChannel(ch)}
-            >
-              Setup Requirements
-            </Button>
-          </Card>
-        ))}
-      </section>
+      <Tabs
+        variant="underline"
+        value={activeTab}
+        onChange={setActiveTab}
+        options={[
+          { id: 'composer', label: 'Publishing Composer' },
+          { id: 'calendar', label: `Content Calendar (${schedules.length})` },
+          { id: 'queue', label: `Queue & Campaigns (${jobs.length})` },
+          { id: 'accounts', label: `Social Accounts (${activeConnCount})` },
+        ]}
+      />
 
-      {/* 7/5 Split */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-        <Card className="xl:col-span-7 overflow-hidden" padded={false}>
-          <div className="px-5 py-4 border-b border-light-surface-variant">
-            <CardHeader
-              title="Draft Queue & Sample History"
-              subtitle="Seeded entries are sample records for layout preview."
-              className="mb-0"
+      {loading ? (
+        <LoadingState label="Loading Publishing Studio..." />
+      ) : (
+        <>
+          {activeTab === 'composer' && (
+            <PublishingComposerTab
+              workspaceId={activeWorkspaceUuid}
+              projects={projects}
+              selectedProjectId={selectedProjectId}
+              onSelectProject={setSelectedProjectId}
+              variants={variants}
+              platforms={platforms}
+              connections={connections}
+              qualityAssessments={qualityAssessments}
+              onRefreshAll={loadPublishingData}
+              onNavigateReview={() => setRoute('approval')}
+              pushToast={pushToast}
             />
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="bg-light-surface-container-low border-b border-light-surface-variant text-[11px] uppercase tracking-wider text-light-on-surface-variant font-semibold">
-                  <th className="py-3 px-4">Deliverable</th>
-                  <th className="py-3 px-4">Channel</th>
-                  <th className="py-3 px-4">Target Time</th>
-                  <th className="py-3 px-4">Status</th>
-                  <th className="py-3 px-4 text-right">Action</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-light-surface-variant text-[13px]">
-                {scheduledPosts.map((post) => (
-                  <tr key={post.id} className="hover:bg-light-surface-container-low/50">
-                    <td className="py-3 px-4">
-                      <div className="flex items-center gap-3 min-w-[160px]">
-                        <ImageWithFallback
-                          src={post.thumbnail}
-                          alt={post.deliverable}
-                          className="h-9 w-14 rounded-md object-cover shrink-0"
-                        />
-                        <span className="font-semibold text-light-on-surface truncate">
-                          {post.deliverable}
-                        </span>
-                      </div>
-                    </td>
-                    <td className="py-3 px-4 text-light-on-surface-variant whitespace-nowrap">
-                      {post.channel}
-                    </td>
-                    <td className="py-3 px-4 font-mono text-[12px] text-light-on-surface whitespace-nowrap">
-                      {post.schedule}
-                    </td>
-                    <td className="py-3 px-4 whitespace-nowrap">
-                      <StatusBadge
-                        label={post.status}
-                        tone={post.status === 'Sample Published' ? 'info' : 'warning'}
-                      />
-                    </td>
-                    <td className="py-3 px-4 text-right whitespace-nowrap">
-                      <button
-                        type="button"
-                        onClick={() => deleteScheduledPost(post.id)}
-                        className="text-[12px] text-light-error hover:underline cursor-pointer"
-                      >
-                        Remove
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-                {scheduledPosts.length === 0 && (
-                  <tr>
-                    <td colSpan={5} className="py-8 text-center text-[13px] text-light-on-surface-variant">
-                      Draft queue is empty.
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </Card>
+          )}
 
-        <Card className="xl:col-span-5">
-          <CardHeader title="Caption & Draft Plan Composer" />
-          <form onSubmit={handleOpenConfirm} className="space-y-4">
-            <div className="aspect-video rounded-xl overflow-hidden bg-light-surface-container">
-              <ImageWithFallback
-                src={IMAGES.thumbPodcastSeries}
-                alt="Thumbnail preview"
-                className="w-full h-full object-cover"
-              />
-            </div>
-            <div>
-              <FieldLabel htmlFor="pub-deliverable">Deliverable</FieldLabel>
-              <Input
-                id="pub-deliverable"
-                value={deliverable}
-                onChange={(e) => setDeliverable(e.target.value)}
-              />
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <FieldLabel htmlFor="pub-channel">Destination</FieldLabel>
-                <Select
-                  id="pub-channel"
-                  value={channel}
-                  onChange={(e) => setChannel(e.target.value)}
-                >
-                  <option>YouTube</option>
-                  <option>Instagram</option>
-                  <option>LinkedIn</option>
-                  <option>TikTok</option>
-                  <option>Facebook</option>
-                </Select>
-              </div>
-              <div>
-                <FieldLabel htmlFor="pub-schedule">Target Slot</FieldLabel>
-                <Input
-                  id="pub-schedule"
-                  value={schedule}
-                  onChange={(e) => setSchedule(e.target.value)}
-                  className="font-mono"
-                />
-              </div>
-            </div>
-            <div>
-              <FieldLabel htmlFor="pub-caption">Platform Caption</FieldLabel>
-              <Textarea
-                id="pub-caption"
-                rows={3}
-                value={caption}
-                onChange={(e) => setCaption(e.target.value)}
-                className="resize-none"
-              />
-            </div>
-            <Button type="submit" disabled={isLocked} className="w-full" icon={isLocked ? 'lock' : 'bookmark_add'}>
-              {isLocked ? 'Locked Until Approved in QA' : 'Review & Save Draft Plan'}
-            </Button>
-          </form>
-        </Card>
-      </div>
+          {activeTab === 'calendar' && (
+            <ContentCalendarTab
+              workspaceId={activeWorkspaceUuid}
+              schedules={schedules}
+              jobs={jobs}
+              connections={connections}
+              onRefresh={loadPublishingData}
+              pushToast={pushToast}
+            />
+          )}
 
-      {/* Explicit Confirmation Modal */}
-      <Modal
-        open={confirmOpen}
-        onClose={() => setConfirmOpen(false)}
-        title="Confirm Local Draft Plan"
-        subtitle="Explicit human confirmation before queuing"
-        size="sm"
-      >
-        <div className="space-y-3 text-[13px] text-light-on-surface-variant">
-          <p>
-            Stage <strong className="text-light-on-surface">{deliverable}</strong> for{' '}
-            <strong className="text-light-on-surface">{channel}</strong> targeting{' '}
-            <span className="font-mono">{schedule}</span>?
-          </p>
-          <p className="text-[12px] bg-light-surface-container-low p-3 rounded-lg">
-            No real post will be published externally. This saves a local draft record only.
-          </p>
-          <div className="flex justify-end gap-2 pt-2">
-            <Button variant="outline" onClick={() => setConfirmOpen(false)}>
-              Cancel
-            </Button>
-            <Button onClick={handleConfirmedSave}>Confirm Draft Plan</Button>
-          </div>
-        </div>
-      </Modal>
+          {activeTab === 'queue' && (
+            <PublishingQueueTab
+              workspaceId={activeWorkspaceUuid}
+              projects={projects}
+              selectedProjectId={selectedProjectId}
+              variants={variants}
+              connections={connections}
+              jobs={jobs}
+              history={history}
+              policies={policies}
+              onRefresh={loadPublishingData}
+              pushToast={pushToast}
+            />
+          )}
 
-      {/* Integration Requirements Modal */}
-      <Modal
-        open={Boolean(selectedChannel)}
-        onClose={() => setSelectedChannel(null)}
-        title={selectedChannel ? `${selectedChannel.name} Integration` : ''}
-        subtitle="External OAuth required before live publishing"
-        size="sm"
-      >
-        {selectedChannel && (
-          <div className="space-y-4 text-[13px] text-light-on-surface-variant">
-            <div className="flex items-center justify-between py-2 border-b border-light-surface-variant">
-              <span>Current Status</span>
-              <StatusBadge
-                label={selectedChannel.status}
-                tone={selectedChannel.status === 'OAuth Required' ? 'warning' : 'neutral'}
-              />
-            </div>
-            <p className="leading-relaxed">{selectedChannel.integrationNote}</p>
-            <div className="flex justify-end">
-              <Button onClick={() => setSelectedChannel(null)}>Close</Button>
-            </div>
-          </div>
-        )}
-      </Modal>
+          {activeTab === 'accounts' && (
+            <SocialAccountsTab
+              workspaceId={activeWorkspaceUuid}
+              platforms={platforms}
+              connections={connections}
+              selectedConnectionIds={selectedConnectionIds}
+              onSelectConnection={(plat, connId) =>
+                setSelectedConnectionIds((prev) => ({ ...prev, [plat]: connId }))
+              }
+              onRefresh={loadPublishingData}
+              pushToast={pushToast}
+            />
+          )}
+        </>
+      )}
     </div>
   );
 };

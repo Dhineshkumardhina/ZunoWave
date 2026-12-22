@@ -1,0 +1,56 @@
+# syntax=docker/dockerfile:1
+
+# Stage 1: Build TypeScript backend & Prisma client
+FROM node:22-bookworm-slim AS builder
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates \
+  && rm -rf /var/lib/apt/lists/*
+
+COPY package.json package-lock.json tsconfig.server.json ./
+COPY prisma ./prisma
+RUN npm ci
+
+COPY server.ts ./
+COPY src/server ./src/server
+RUN npm run build:server
+
+# Stage 2: Production dependencies only
+FROM node:22-bookworm-slim AS prod-deps
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates \
+  && rm -rf /var/lib/apt/lists/*
+
+COPY package.json package-lock.json ./
+COPY prisma ./prisma
+RUN npm ci --omit=dev && npx prisma generate && npm cache clean --force
+
+# Stage 3: Minimal non-root runtime
+FROM node:22-bookworm-slim AS runtime
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates curl \
+  && rm -rf /var/lib/apt/lists/* \
+  && groupadd --gid 1001 zunowave \
+  && useradd --uid 1001 --gid zunowave --shell /bin/false --create-home zunowave \
+  && mkdir -p /var/lib/zunowave/storage /tmp/zunowave \
+  && chown -R zunowave:zunowave /app /var/lib/zunowave /tmp/zunowave
+
+ENV NODE_ENV=production \
+    PORT=3000 \
+    MEDIA_STORAGE_ROOT=/var/lib/zunowave/storage \
+    TMPDIR=/tmp/zunowave
+
+COPY --from=prod-deps --chown=zunowave:zunowave /app/node_modules ./node_modules
+COPY --from=builder --chown=zunowave:zunowave /app/dist-server ./dist-server
+COPY --chown=zunowave:zunowave package.json ./package.json
+COPY --chown=zunowave:zunowave prisma ./prisma
+
+USER zunowave
+EXPOSE 3000
+
+HEALTHCHECK --interval=15s --timeout=5s --start-period=15s --retries=3 \
+  CMD curl -fsS http://127.0.0.1:3000/api/health || exit 1
+
+CMD ["node", "dist-server/server.js"]
