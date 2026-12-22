@@ -7,6 +7,7 @@ import { validateBody } from '../http/validate.ts';
 import { adjustCredits } from '../billing/creditLedgerService.ts';
 import { ensureUsagePricingSeeded } from '../billing/pricingRegistry.ts';
 import { checkRuntimeConnectivity } from '../config/env.ts';
+import { getProviderCertificationStatus, getReleaseCapabilityMatrix } from '../config/releasePolicy.ts';
 import { evaluateOperationalAlerts, getMetricsSnapshot } from '../observability/metrics.ts';
 
 function isPlatformAdmin(email: string | undefined): boolean {
@@ -93,6 +94,17 @@ export function createPlatformAdminRouter(): Router {
   );
 
   router.get(
+    '/provider-readiness',
+    asyncHandler<AuthenticatedRequest>(async (_req, res) => {
+      res.json({
+        providers: getProviderCertificationStatus(),
+        capabilities: getReleaseCapabilityMatrix(),
+        checkedAt: new Date().toISOString(),
+      });
+    })
+  );
+
+  router.get(
     '/observability',
     asyncHandler<AuthenticatedRequest>(async (_req, res) => {
       const [connectivity, metrics] = await Promise.all([
@@ -117,6 +129,32 @@ export function createPlatformAdminRouter(): Router {
       res.json({
         emergencyGenerationShutdown: req.body.enabled,
         updatedBy: req.authUser!.email,
+      });
+    })
+  );
+
+  router.post(
+    '/recovery-mode',
+    validateBody(
+      z.object({
+        enabled: z.boolean(),
+        reconciled: z.boolean().optional(),
+        auditNote: z.string().trim().min(5).max(300).optional(),
+      })
+    ),
+    asyncHandler<AuthenticatedRequest>(async (req, res) => {
+      if (!req.body.enabled && (!req.body.reconciled || !req.body.auditNote)) {
+        throw new HttpError(
+          400,
+          'RECONCILIATION_CONFIRMATION_REQUIRED',
+          'Disabling recovery mode requires reconciled=true and a non-empty auditNote.'
+        );
+      }
+      process.env.ZUNOWAVE_RECOVERY_MODE = req.body.enabled ? 'true' : 'false';
+      res.json({
+        recoveryModeActive: req.body.enabled,
+        updatedBy: req.authUser!.email,
+        auditNote: req.body.auditNote ?? null,
       });
     })
   );

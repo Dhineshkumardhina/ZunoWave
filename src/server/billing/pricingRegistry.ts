@@ -1,4 +1,5 @@
 import { prisma } from '../db/prisma.ts';
+import { assertNotInRecoveryMode } from '../config/env.ts';
 import { HttpError } from '../http/errors.ts';
 
 export const METERED_RESOURCE_TYPES = [
@@ -77,6 +78,7 @@ export async function ensureUsagePricingSeeded() {
 }
 
 export function assertGenerationNotShutdown() {
+  assertNotInRecoveryMode('paid_ai_generation');
   if (process.env.ZUNOWAVE_EMERGENCY_GENERATION_SHUTDOWN === 'true') {
     throw new HttpError(
       503,

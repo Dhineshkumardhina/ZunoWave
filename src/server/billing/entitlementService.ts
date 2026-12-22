@@ -1,3 +1,6 @@
+import type { NextFunction, Response } from 'express';
+import { type TenantAuthenticatedRequest } from '../authz/middleware.ts';
+import { assertNotInRecoveryMode } from '../config/env.ts';
 import { withTenantDb } from '../db/prisma.ts';
 import { HttpError } from '../http/errors.ts';
 import { ensureBillingPlansSeeded, type EntitlementDefinition } from './planRegistry.ts';
@@ -131,7 +134,8 @@ export type EntitlementCheck =
   | { kind: 'RENDER_RESOLUTION'; resolution: string; durationSec?: number }
   | { kind: 'FEATURE'; feature: keyof Pick<EntitlementDefinition, 'allowAgentExecution' | 'allowAiText' | 'allowAiImage' | 'allowAiVideo' | 'allowVoiceGeneration' | 'allowTranscription' | 'allowMultilingualDubbing' | 'allowPremiumProviders'> }
   | { kind: 'CONNECT_SOCIAL_ACCOUNT' }
-  | { kind: 'SCHEDULE_PUBLISH' };
+  | { kind: 'SCHEDULE_PUBLISH' }
+  | { kind: 'CONCURRENT_JOBS' };
 
 export async function assertWorkspaceEntitlement(workspaceId: string, check: EntitlementCheck) {
   const resolved = await getWorkspaceEntitlements(workspaceId);
@@ -232,7 +236,60 @@ export async function assertWorkspaceEntitlement(workspaceId: string, check: Ent
         `Plan ${resolved.planCode} allows up to ${ent.maxPublishingSchedules} active scheduled posts.`
       );
     }
+  } else if (check.kind === 'CONCURRENT_JOBS') {
+    const active = await withTenantDb(workspaceId, (tx) =>
+      tx.mediaProcessingJob.count({ where: { status: { in: ['QUEUED', 'PROCESSING'] } } })
+    );
+    if (active >= ent.maxConcurrentJobs) {
+      throw new HttpError(
+        429,
+        'ENTITLEMENT_CONCURRENT_JOB_LIMIT',
+        `Plan ${resolved.planCode} allows up to ${ent.maxConcurrentJobs} concurrent processing jobs.`
+      );
+    }
   }
 
   return resolved;
+}
+
+/**
+ * Express middleware enforcing a feature entitlement on mutating POST requests
+ * (excluding cancellation endpoints so users can always abort jobs).
+ */
+export function requireFeatureEntitlement(
+  feature: Extract<EntitlementCheck, { kind: 'FEATURE' }>['feature']
+) {
+  return async (req: TenantAuthenticatedRequest, _res: Response, next: NextFunction) => {
+    try {
+      if (
+        req.method === 'POST' &&
+        !req.path.endsWith('/cancel') &&
+        req.workspaceContext?.workspaceId
+      ) {
+        await assertWorkspaceEntitlement(req.workspaceContext.workspaceId, {
+          kind: 'FEATURE',
+          feature,
+        });
+      }
+      next();
+    } catch (err) {
+      next(err);
+    }
+  };
+}
+
+/**
+ * Express middleware blocking mutating external operations while ZUNOWAVE_RECOVERY_MODE=true.
+ */
+export function requireRecoveryGuard(operation: string) {
+  return (req: TenantAuthenticatedRequest, _res: Response, next: NextFunction) => {
+    try {
+      if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
+        assertNotInRecoveryMode(operation);
+      }
+      next();
+    } catch (err) {
+      next(err);
+    }
+  };
 }

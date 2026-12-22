@@ -1,4 +1,5 @@
 import { Router, type Request, type Response } from 'express';
+import { requireFeatureEntitlement } from '../billing/entitlementService.ts';
 import { prisma, withTenantDb } from '../db/prisma.ts';
 import { requireAuth } from '../auth/middleware.ts';
 import {
@@ -48,6 +49,7 @@ import {
 export function createVideoGenerationRouter(): Router {
   const router = Router({ mergeParams: true });
   router.use(requireAuth, requireWorkspaceContext);
+  router.use(requireFeatureEntitlement('allowAiVideo'));
 
   router.get(
     '/models',

@@ -41,33 +41,33 @@ variable "do_region" {
 }
 
 variable "vpc_ip_range" {
-  type        = string
-  default     = "10.20.0.0/16"
+  type    = string
+  default = "10.20.0.0/16"
 }
 
 variable "api_droplet_size" {
-  type        = string
-  default     = "s-2vcpu-4gb"
+  type    = string
+  default = "s-2vcpu-4gb"
 }
 
 variable "worker_droplet_size" {
-  type        = string
-  default     = "c-4"
+  type    = string
+  default = "c-4"
 }
 
 variable "pg_size" {
-  type        = string
-  default     = "db-s-1vcpu-2gb"
+  type    = string
+  default = "db-s-1vcpu-2gb"
 }
 
 variable "pg_node_count" {
-  type        = number
-  default     = 1
+  type    = number
+  default = 1
 }
 
 variable "redis_size" {
-  type        = string
-  default     = "db-s-1vcpu-1gb"
+  type    = string
+  default = "db-s-1vcpu-1gb"
 }
 
 variable "ssh_key_fingerprints" {

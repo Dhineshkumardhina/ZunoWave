@@ -5,7 +5,7 @@ WORKDIR /app
 
 COPY package.json package-lock.json tsconfig.json vite.config.ts index.html ./
 COPY src ./src
-RUN npm ci && npm run build:client
+RUN npm ci --ignore-scripts && npm run build:client
 
 # Unprivileged nginx runs as non-root UID 101 on port 8080
 FROM nginxinc/nginx-unprivileged:1.27-alpine AS runtime

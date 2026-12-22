@@ -30,7 +30,7 @@ async function measureRender(
   const stat = await fs.stat(outPath);
 
   // Decode validation: decode output stream to null sink to verify frame/packet integrity
-  let decodeValid = false;
+  let decodeValid: boolean;
   try {
     await execFileAsync(ffmpeg, ['-v', 'error', '-i', outPath, '-f', 'null', '-'], {
       timeout: 30_000,

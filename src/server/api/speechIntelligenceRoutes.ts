@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { requireFeatureEntitlement } from '../billing/entitlementService.ts';
 import { z } from 'zod';
 import { requireAuth } from '../auth/middleware.ts';
 import {
@@ -82,6 +83,7 @@ const evaluateQualitySchema = z.object({
 export function createSpeechIntelligenceRouter(): Router {
   const router = Router({ mergeParams: true });
   router.use(requireAuth, requireWorkspaceContext);
+  router.use(requireFeatureEntitlement('allowTranscription'));
 
   router.get(
     '/providers',

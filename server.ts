@@ -5,7 +5,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { toNodeHandler } from 'better-auth/node';
-import { checkDatabaseHealth, prisma } from './src/server/db/prisma.ts';
+import { prisma } from './src/server/db/prisma.ts';
 import { auth } from './src/server/auth/auth.ts';
 import {
   type AuthRateLimitOptions,
@@ -121,7 +121,21 @@ export async function createApp(options: CreateAppOptions = {}) {
 
   app.use(
     helmet({
-      contentSecurityPolicy: false,
+      contentSecurityPolicy:
+        process.env.NODE_ENV === 'production'
+          ? {
+              directives: {
+                defaultSrc: ["'self'"],
+                scriptSrc: ["'self'"],
+                styleSrc: ["'self'", "'unsafe-inline'"],
+                imgSrc: ["'self'", 'data:', 'blob:'],
+                mediaSrc: ["'self'", 'blob:'],
+                connectSrc: ["'self'"],
+                objectSrc: ["'none'"],
+                frameAncestors: ["'none'"],
+              },
+            }
+          : false,
       crossOriginEmbedderPolicy: false,
       hsts:
         process.env.NODE_ENV === 'production'

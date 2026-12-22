@@ -27,6 +27,7 @@ yarn-error.log*
 *.temp
 tmp_*.wav
 .storage/
+infra/terraform/.terraform/
 
 # OS files
 .DS_Store

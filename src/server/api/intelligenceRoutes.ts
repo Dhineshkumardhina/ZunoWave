@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { requireFeatureEntitlement } from '../billing/entitlementService.ts';
 import { z } from 'zod';
 import { withTenantDb } from '../db/prisma.ts';
 import { requireAuth } from '../auth/middleware.ts';
@@ -64,6 +65,7 @@ export function createIntelligenceRouter(options: IntelligenceRoutesOptions = {}
   const aiRateLimiter = createAiRateLimiter(options.aiRateLimit);
 
   router.use(requireAuth, requireWorkspaceContext);
+  router.use(requireFeatureEntitlement('allowAiText'));
 
   // 1. Brand Context (strictly workspace-isolated)
   router.get(

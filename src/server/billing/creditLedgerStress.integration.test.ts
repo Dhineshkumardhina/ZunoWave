@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { prisma, withTenantDb } from '../db/prisma.ts';
-import { grantCredits, reserveCredits, settleReservation } from './creditLedgerService.ts';
+import { grantCredits, reserveCredits, settleCreditReservation } from './creditLedgerService.ts';
 
 /**
- * High-concurrency financial ledger stress test (>5 concurrent requests: 25 parallel reservations).
- * Executed as part of `npm run test:db` when PostgreSQL 16 is running.
+ * High-concurrency financial ledger stress test (25 parallel reservations).
+ * Executed as part of `npm run test:db`.
  */
-describe.skipIf(!process.env.DATABASE_URL)('CreditLedger High-Concurrency Stress (Phase 11D)', () => {
+describe.skipIf(!process.env.DATABASE_URL)('CreditLedger High-Concurrency Stress (Phase 11D/11F)', () => {
   it('prevents overdraft and reconciles exact balance across 25 parallel reservations', async () => {
     const unique = `stress_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const user = await prisma.user.create({
@@ -26,15 +26,14 @@ describe.skipIf(!process.env.DATABASE_URL)('CreditLedger High-Concurrency Stress
         description: 'Stress test grant (100 credits)',
       });
 
-      // 25 concurrent reservations of 10 credits each = 250 requested, only 100 available -> max 10 succeed
+      // AGENT_EXECUTION = 5 credits/unit, quantity 2 = 10 credits each.
+      // 25 concurrent reservations = 250 requested, only 100 available -> max 10 succeed.
       const attempts = Array.from({ length: 25 }, (_, i) =>
         reserveCredits({
           workspaceId: workspace.id,
-          actorUserId: user.id,
-          operationType: 'AI_TEXT_GENERATION',
-          estimatedCredits: 10n,
+          resourceType: 'AGENT_EXECUTION',
+          quantity: 2,
           idempotencyKey: `res_${unique}_${i}`,
-          description: `Stress reservation #${i}`,
         })
           .then((r) => ({ ok: true as const, r }))
           .catch(() => ({ ok: false as const }))
@@ -44,15 +43,17 @@ describe.skipIf(!process.env.DATABASE_URL)('CreditLedger High-Concurrency Stress
       const succeeded = results.filter((x) => x.ok);
       expect(succeeded.length).toBe(10);
 
-      // Settle all 10 reservations in parallel
       await Promise.all(
         succeeded.map((s, i) =>
-          settleReservation({
+          settleCreditReservation({
             workspaceId: workspace.id,
             reservationId: s.r.reservation.id,
-            actualCredits: 10n,
+            userId: user.id,
+            actualQuantity: 2,
+            provider: 'synthetic-stress',
+            executionMode: 'SYNTHETIC_FIXTURE',
+            externalBillingStatus: 'CONFIRMED',
             idempotencyKey: `settle_${unique}_${i}`,
-            description: `Stress settle #${i}`,
           })
         )
       );

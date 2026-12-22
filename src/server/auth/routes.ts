@@ -83,5 +83,34 @@ export function createAuthApiRouter(): Router {
     }
   );
 
+  router.get('/export', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const userId = req.authUser!.id;
+    const [user, memberships, sessions] = await Promise.all([
+      prisma.user.findUnique({
+        where: { id: userId },
+        select: { id: true, email: true, name: true, status: true, createdAt: true },
+      }),
+      prisma.workspaceMembership.findMany({
+        where: { userId },
+        select: {
+          workspaceId: true,
+          role: { select: { name: true } },
+          createdAt: true,
+        },
+      }),
+      prisma.session.findMany({
+        where: { userId, expiresAt: { gt: new Date() } },
+        select: { id: true, createdAt: true, expiresAt: true },
+      }),
+    ]);
+
+    res.json({
+      exportedAt: new Date().toISOString(),
+      user,
+      workspaceMemberships: memberships,
+      activeSessions: sessions,
+    });
+  });
+
   return router;
 }

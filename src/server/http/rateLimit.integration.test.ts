@@ -85,6 +85,7 @@ describe('Redis-backed Rate Limiting & Production Env Validation', () => {
         NODE_ENV: 'production',
         PORT: '3000',
         DATABASE_URL: 'postgresql://u:p@localhost:5439/db',
+        REDIS_URL: 'redis://localhost:6389',
         BETTER_AUTH_SECRET: 'too-short',
       })
     ).toThrow(/BETTER_AUTH_SECRET/);
@@ -94,6 +95,8 @@ describe('Redis-backed Rate Limiting & Production Env Validation', () => {
       PORT: '4000',
       DATABASE_URL: 'postgresql://u:p@localhost:5439/db',
       BETTER_AUTH_SECRET: 'a-very-strong-32-character-production-secret-key',
+      MEDIA_SIGNING_SECRET: 'a-very-strong-32-character-media-signing-secret',
+      SOCIAL_TOKEN_ENCRYPTION_KEY: 'a-very-strong-32-character-social-encryption-key',
       REDIS_URL: 'redis://localhost:6389',
     });
     expect(valid.port).toBe(4000);

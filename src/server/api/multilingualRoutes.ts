@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { requireFeatureEntitlement } from '../billing/entitlementService.ts';
 import { z } from 'zod';
 import { requireAuth } from '../auth/middleware.ts';
 import {
@@ -89,6 +90,7 @@ const finalApprovalSchema = z.object({
 export function createMultilingualRouter(): Router {
   const router = Router({ mergeParams: true });
   router.use(requireAuth, requireWorkspaceContext);
+  router.use(requireFeatureEntitlement('allowMultilingualDubbing'));
 
   router.get(
     '/languages',

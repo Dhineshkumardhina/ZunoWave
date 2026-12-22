@@ -5,11 +5,14 @@ import { Redis } from 'ioredis';
 import { validateServerEnv, checkRuntimeConnectivity } from '../config/env.ts';
 import { prisma } from '../db/prisma.ts';
 import { executeMediaJob, type MediaQueuePayload } from '../media/mediaQueue.ts';
+import { logStructured } from '../observability/logger.ts';
+import { recordWorkerJob } from '../observability/metrics.ts';
+import { createWorkerHeartbeatTracker } from './workerHeartbeat.ts';
 
 /**
  * Containerized background worker entrypoint for ZunoWave.
- * Processes BullMQ media/FFmpeg/Python jobs with graceful SIGTERM shutdown
- * and exposes an internal health endpoint on WORKER_HEALTH_PORT (default 3001).
+ * Processes BullMQ media/FFmpeg/Python jobs with unique instance heartbeats,
+ * traceId propagation, dead-letter routing, and graceful SIGTERM shutdown.
  */
 async function main() {
   const env = validateServerEnv();
@@ -27,7 +30,23 @@ async function main() {
   const mediaWorker = new Worker<MediaQueuePayload>(
     'zunowave-media-processing',
     async (job) => {
+      const startedAt = Date.now();
+      logStructured('info', {
+        event: 'worker_job_started',
+        jobId: job.data.jobId,
+        traceId: job.data.traceId,
+        workspaceId: job.data.workspaceId,
+        jobType: job.data.jobType,
+      });
       await executeMediaJob(job.data.workspaceId, job.data.jobId);
+      recordWorkerJob(true);
+      logStructured('info', {
+        event: 'worker_job_completed',
+        jobId: job.data.jobId,
+        traceId: job.data.traceId,
+        workspaceId: job.data.workspaceId,
+        durationMs: Date.now() - startedAt,
+      });
     },
     {
       connection,
@@ -38,7 +57,15 @@ async function main() {
   );
 
   mediaWorker.on('failed', async (job, err) => {
-    console.error(`[worker] job=${job?.id ?? 'unknown'} failed:`, err.message);
+    recordWorkerJob(false);
+    logStructured('error', {
+      event: 'worker_job_failed',
+      jobId: job?.data?.jobId ?? String(job?.id ?? 'unknown'),
+      traceId: job?.data?.traceId,
+      workspaceId: job?.data?.workspaceId,
+      errorClassification: err.name || 'WORKER_JOB_ERROR',
+      message: err.message,
+    });
     if (job && job.attemptsMade >= (job.opts.attempts ?? 3)) {
       await dlq
         .add('dead-letter', {
@@ -51,10 +78,20 @@ async function main() {
     }
   });
 
-  // Worker heartbeat in Redis (30s TTL refreshed every 10s)
-  const heartbeatKey = `zunowave:worker:heartbeat:${process.pid}`;
+  const heartbeat = createWorkerHeartbeatTracker({
+    service: 'zunowave-worker',
+    workerRole: process.env.WORKER_ROLE || 'media-ffmpeg',
+    ttlMs: 30_000,
+    store: {
+      set: async (key, value, ttlMs) => {
+        await connection.set(key, value, 'PX', ttlMs);
+      },
+    },
+  });
+
+  await heartbeat.beat().catch(() => {});
   const heartbeatTimer = setInterval(() => {
-    void connection.set(heartbeatKey, new Date().toISOString(), 'PX', 30_000).catch(() => {});
+    void heartbeat.beat().catch(() => {});
   }, 10_000);
   heartbeatTimer.unref();
 
@@ -62,7 +99,7 @@ async function main() {
   const healthServer = http.createServer(async (req, res) => {
     if (req.url === '/healthz') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ ok: true, role: 'worker' }));
+      res.end(JSON.stringify({ ok: true, role: 'worker', instanceId: heartbeat.instanceId }));
       return;
     }
     if (req.url === '/readyz') {
@@ -76,7 +113,9 @@ async function main() {
   });
 
   healthServer.listen(healthPort, '0.0.0.0', () => {
-    console.log(`ZunoWave worker ready (concurrency=${concurrency}, health=:${healthPort})`);
+    console.log(
+      `ZunoWave worker ready (instance=${heartbeat.instanceId}, concurrency=${concurrency}, health=:${healthPort})`
+    );
   });
 
   let shuttingDown = false;
@@ -85,6 +124,7 @@ async function main() {
     shuttingDown = true;
     console.log(`[worker] Received ${signal}, draining active jobs...`);
     clearInterval(heartbeatTimer);
+    await heartbeat.markStopped().catch(() => {});
     healthServer.close();
     await mediaWorker.close();
     await dlq.close().catch(() => {});

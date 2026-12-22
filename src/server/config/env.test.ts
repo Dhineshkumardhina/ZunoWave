@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { validateServerEnv } from './env.ts';
+import { assertNotInRecoveryMode, validateServerEnv } from './env.ts';
 
 describe('validateServerEnv (Phase 11B)', () => {
   it('accepts minimal development defaults and disables optional providers when keys are absent', () => {
@@ -66,5 +66,17 @@ describe('validateServerEnv (Phase 11B)', () => {
     expect(cfg.featureGates.paidAiGeneration).toBe(false);
     expect(cfg.featureGates.liveSocialPublishing).toBe(false);
     expect(cfg.featureGates.liveCustomerAnalytics).toBe(false);
+  });
+
+  it('blocks external operations when ZUNOWAVE_RECOVERY_MODE=true', () => {
+    const prev = process.env.ZUNOWAVE_RECOVERY_MODE;
+    process.env.ZUNOWAVE_RECOVERY_MODE = 'true';
+    try {
+      expect(() => assertNotInRecoveryMode('payment_webhook_processing')).toThrow(
+        /recovery mode is active/i
+      );
+    } finally {
+      process.env.ZUNOWAVE_RECOVERY_MODE = prev;
+    }
   });
 });

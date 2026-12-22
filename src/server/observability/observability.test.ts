@@ -1,14 +1,21 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { extractTraceId, redactSensitiveFields } from './logger.ts';
 import {
+  clearActiveLedgerDiscrepancies,
   evaluateOperationalAlerts,
   getMetricsSnapshot,
   recordFinancialEvent,
   recordHttpRequest,
+  recordWorkerJob,
   renderPrometheusMetrics,
+  resetMetricsForTest,
 } from './metrics.ts';
 
-describe('Phase 11E Observability & Redaction', () => {
+describe('Phase 11E / 11E.1 Observability, Redaction & Sliding-Window Alerts', () => {
+  beforeEach(() => {
+    resetMetricsForTest();
+  });
+
   it('redacts passwords, tokens, API keys, and signed URLs from structured logs', () => {
     const redacted = redactSensitiveFields({
       event: 'auth_debug',
@@ -34,26 +41,37 @@ describe('Phase 11E Observability & Redaction', () => {
   it('extracts W3C traceparent traceId or generates a 32-hex traceId', () => {
     const traceId = extractTraceId('00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01');
     expect(traceId).toBe('4bf92f3577b34da6a3ce929d0e0e4736');
-
-    const generated = extractTraceId(undefined);
-    expect(generated).toMatch(/^[0-9a-f]{32}$/);
+    expect(extractTraceId(undefined)).toMatch(/^[0-9a-f]{32}$/);
   });
 
-  it('records metrics, renders Prometheus exposition, and fires ledger alerts', () => {
-    recordHttpRequest(200, 15);
-    recordHttpRequest(500, 42);
-    recordFinancialEvent('LEDGER_DISCREPANCY');
+  it('fires sliding-window alerts and recovers automatically after the 5m window clears', () => {
+    const t0 = 1_700_000_000_000;
 
-    const snap = getMetricsSnapshot();
-    expect(snap.http.requestsTotal).toBeGreaterThanOrEqual(2);
-    expect(snap.http.errorsTotal).toBeGreaterThanOrEqual(1);
+    // 17 OK + 3 5xx = 20 reqs (15% error rate > 5%) + 3 webhook failures + 3 worker failures
+    for (let i = 0; i < 17; i++) recordHttpRequest(200, 10, t0 + i);
+    for (let i = 0; i < 3; i++) {
+      recordHttpRequest(500, 20, t0 + 20 + i);
+      recordFinancialEvent('WEBHOOK_FAILURE', t0 + 20 + i);
+      recordWorkerJob(false, t0 + 20 + i);
+    }
+    recordFinancialEvent('LEDGER_DISCREPANCY', t0);
 
-    const alerts = evaluateOperationalAlerts(snap);
-    const ledgerAlert = alerts.find((a) => a.id === 'ALT-LEDGER-DRIFT');
-    expect(ledgerAlert?.firing).toBe(true);
+    const firingAlerts = evaluateOperationalAlerts(getMetricsSnapshot(t0 + 1000), t0 + 1000);
+    expect(firingAlerts.find((a) => a.id === 'ALT-API-5XX')?.status).toBe('FIRING');
+    expect(firingAlerts.find((a) => a.id === 'ALT-WEBHOOK-FAIL')?.status).toBe('FIRING');
+    expect(firingAlerts.find((a) => a.id === 'ALT-WORKER-FAIL')?.status).toBe('FIRING');
+    expect(firingAlerts.find((a) => a.id === 'ALT-LEDGER-DRIFT')?.status).toBe('FIRING');
+
+    // Advance 6 minutes past incident + clear acknowledged ledger drift
+    const tRecovered = t0 + 6 * 60 * 1000;
+    clearActiveLedgerDiscrepancies();
+    const recoveredAlerts = evaluateOperationalAlerts(getMetricsSnapshot(tRecovered), tRecovered);
+    expect(recoveredAlerts.find((a) => a.id === 'ALT-API-5XX')?.status).toBe('RESOLVED');
+    expect(recoveredAlerts.find((a) => a.id === 'ALT-WEBHOOK-FAIL')?.status).toBe('RESOLVED');
+    expect(recoveredAlerts.find((a) => a.id === 'ALT-WORKER-FAIL')?.status).toBe('RESOLVED');
+    expect(recoveredAlerts.find((a) => a.id === 'ALT-LEDGER-DRIFT')?.status).toBe('RESOLVED');
 
     const prom = renderPrometheusMetrics();
-    expect(prom).toContain('zunowave_http_requests_total');
-    expect(prom).toContain('zunowave_ledger_discrepancies_total');
+    expect(prom).toContain('zunowave_http_window_error_rate');
   });
 });

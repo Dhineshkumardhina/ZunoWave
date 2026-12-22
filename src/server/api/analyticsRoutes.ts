@@ -8,6 +8,7 @@ import {
 } from '../authz/middleware.ts';
 import { PERMISSIONS } from '../authz/permissions.ts';
 import { withTenantDb } from '../db/prisma.ts';
+import { requireRecoveryGuard } from '../billing/entitlementService.ts';
 import { asyncHandler } from '../http/errors.ts';
 import { validateBody } from '../http/validate.ts';
 import { listAnalyticsCapabilitySpecs } from '../analytics/adapters/platformAnalyticsAdapters.ts';
@@ -46,6 +47,7 @@ function serializeBigInts<T>(data: T): T {
 export function createAnalyticsRouter(): Router {
   const router = Router({ mergeParams: true });
   router.use(requireAuth, requireWorkspaceContext);
+  router.use(requireRecoveryGuard('analytics_live_sync'));
 
   router.get(
     '/providers',

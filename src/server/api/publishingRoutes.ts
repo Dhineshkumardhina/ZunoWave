@@ -8,6 +8,7 @@ import {
 } from '../authz/middleware.ts';
 import { PERMISSIONS } from '../authz/permissions.ts';
 import { withTenantDb } from '../db/prisma.ts';
+import { requireRecoveryGuard } from '../billing/entitlementService.ts';
 import { asyncHandler, HttpError } from '../http/errors.ts';
 import { validateBody } from '../http/validate.ts';
 import {
@@ -59,6 +60,7 @@ const executeJobSchema = z.object({
 export function createPublishingRouter(): Router {
   const router = Router({ mergeParams: true });
   router.use(requireAuth, requireWorkspaceContext);
+  router.use(requireRecoveryGuard('publishing_external_action'));
 
   router.post(
     '/campaigns',

@@ -32,10 +32,11 @@ resource "digitalocean_database_firewall" "postgres" {
   }
 }
 
-resource "digitalocean_database_cluster" "redis" {
-  name                 = "zunowave-${var.environment}-redis"
-  engine               = "redis"
-  version              = "7"
+# DigitalOcean Managed Caching for Valkey (Redis-compatible for BullMQ)
+resource "digitalocean_database_cluster" "valkey" {
+  name                 = "zunowave-${var.environment}-valkey"
+  engine               = "valkey"
+  version              = "8"
   size                 = var.redis_size
   region               = var.do_region
   node_count           = 1
@@ -43,8 +44,8 @@ resource "digitalocean_database_cluster" "redis" {
   private_network_uuid = digitalocean_vpc.main.id
 }
 
-resource "digitalocean_database_firewall" "redis" {
-  cluster_id = digitalocean_database_cluster.redis.id
+resource "digitalocean_database_firewall" "valkey" {
+  cluster_id = digitalocean_database_cluster.valkey.id
 
   rule {
     type  = "droplet"
@@ -62,3 +63,13 @@ resource "cloudflare_r2_bucket" "media" {
   name       = "zunowave-media-${var.environment}"
   location   = "APAC"
 }
+
+resource "cloudflare_r2_bucket" "backup" {
+  account_id = var.cloudflare_account_id
+  name       = "zunowave-backup-${var.environment}"
+  location   = "APAC"
+}
+
+# Note: cloudflare/cloudflare ~> 4.40 does not expose cloudflare_r2_bucket_lifecycle.
+# Configure R2 lifecycle rules (abort incomplete multipart after 1d, expire tmp/ after 7d)
+# and Bucket Lock retention policies on zunowave-backup-* via Cloudflare R2 API / wrangler after apply.

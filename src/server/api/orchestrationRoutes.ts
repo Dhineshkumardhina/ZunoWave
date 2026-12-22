@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { requireFeatureEntitlement } from '../billing/entitlementService.ts';
 import { withTenantDb } from '../db/prisma.ts';
 import { requireAuth } from '../auth/middleware.ts';
 import {
@@ -36,6 +37,7 @@ export function createOrchestrationRouter(options: OrchestrationRoutesOptions = 
   const aiRateLimiter = createAiRateLimiter(options.aiRateLimit);
 
   router.use(requireAuth, requireWorkspaceContext);
+  router.use(requireFeatureEntitlement('allowAgentExecution'));
 
   router.get(
     '/agents',

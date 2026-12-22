@@ -34,9 +34,9 @@ resource "digitalocean_loadbalancer" "api" {
   droplet_ids            = [digitalocean_droplet.api.id]
 
   forwarding_rule {
-    entry_port     = 443
-    entry_protocol = "https"
-    target_port    = 3000
+    entry_port      = 443
+    entry_protocol  = "https"
+    target_port     = 3000
     target_protocol = "http"
     tls_passthrough = false
   }

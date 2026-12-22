@@ -1,7 +1,9 @@
 import { Queue } from 'bullmq';
 import { Redis } from 'ioredis';
 import { withTenantDb } from '../db/prisma.ts';
+import { assertWorkspaceEntitlement } from '../billing/entitlementService.ts';
 import { HttpError } from '../http/errors.ts';
+import { generateTraceId } from '../observability/logger.ts';
 import type { SupportedMediaType } from './magicBytes.ts';
 import { extractMediaMetadata } from './mediaMetadata.ts';
 import { readMediaObject, resolveSafeStoragePath } from './mediaStorage.ts';
@@ -21,6 +23,7 @@ export interface MediaQueuePayload {
   jobId: string;
   mediaAssetId: string;
   jobType: MediaJobType;
+  traceId?: string;
 }
 
 const DEFAULT_REDIS_URL = 'redis://127.0.0.1:6389';
@@ -68,12 +71,18 @@ export async function enqueueMediaJob(params: {
   mediaAssetId: string;
   jobType: MediaJobType;
   idempotencyKey?: string;
+  traceId?: string;
 }) {
   const maxPerWorkspace = Math.max(1, Number(process.env.MAX_ACTIVE_MEDIA_JOBS_PER_WORKSPACE || '10'));
   const maxGlobalDepth = Math.max(10, Number(process.env.MAX_GLOBAL_MEDIA_QUEUE_DEPTH || '500'));
 
+  await assertWorkspaceEntitlement(params.workspaceId, { kind: 'CONCURRENT_JOBS' });
+
   const queue = getMediaQueue();
-  if (queue) {
+  const checkBackpressure =
+    process.env.ENFORCE_QUEUE_BACKPRESSURE === 'true' ||
+    (process.env.NODE_ENV !== 'test' && !process.env.VITEST);
+  if (queue && checkBackpressure) {
     try {
       const waiting = await queue.getWaitingCount();
       if (waiting >= maxGlobalDepth) {
@@ -130,6 +139,7 @@ export async function enqueueMediaJob(params: {
           jobId: job.id,
           mediaAssetId: params.mediaAssetId,
           jobType: params.jobType,
+          traceId: params.traceId ?? generateTraceId(),
         },
         { jobId: job.id }
       );

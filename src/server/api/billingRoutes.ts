@@ -8,6 +8,7 @@ import {
 } from '../authz/middleware.ts';
 import { PERMISSIONS } from '../authz/permissions.ts';
 import { withTenantDb } from '../db/prisma.ts';
+import { assertNotInRecoveryMode } from '../config/env.ts';
 import { asyncHandler } from '../http/errors.ts';
 import { validateBody } from '../http/validate.ts';
 import { getWorkspaceEntitlements } from '../billing/entitlementService.ts';
@@ -514,6 +515,7 @@ export function createBillingRouter(): Router {
 
 export function createPaymentWebhookHandler() {
   return asyncHandler(async (req: Request, res: Response) => {
+    assertNotInRecoveryMode('payment_webhook_processing');
     const provider = String(req.params.provider ?? '').toUpperCase() as PaymentProviderKey;
     if (provider !== 'RAZORPAY' && provider !== 'PADDLE') {
       res.status(400).json({ error: 'Unsupported payment webhook provider.' });

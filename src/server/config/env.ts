@@ -179,6 +179,27 @@ export function validateServerEnv(env: NodeJS.ProcessEnv = process.env): Validat
   };
 }
 
+import { HttpError } from '../http/errors.ts';
+
+export function isRecoveryModeEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.ZUNOWAVE_RECOVERY_MODE === 'true';
+}
+
+/**
+ * Fail-closed guard for restored environments. Prevents external side effects
+ * (payments, webhooks, renewals, paid AI generation, publishing, live sync)
+ * until an administrator completes reconciliation and disables recovery mode.
+ */
+export function assertNotInRecoveryMode(operation: string): void {
+  if (isRecoveryModeEnabled()) {
+    throw new HttpError(
+      503,
+      'RECOVERY_MODE_ACTIVE',
+      `Operation "${operation}" is blocked while fail-closed disaster recovery mode is active.`
+    );
+  }
+}
+
 export interface RuntimeConnectivityReport {
   ok: boolean;
   database: { status: 'up' | 'down' | 'unconfigured'; latencyMs?: number };
@@ -190,14 +211,20 @@ export interface RuntimeConnectivityReport {
  * Verifies PostgreSQL, Redis, and object storage readiness without exposing secrets.
  */
 export async function checkRuntimeConnectivity(
-  envConfig: ValidatedServerEnv = validateServerEnv()
+  envConfig?: ValidatedServerEnv
 ): Promise<RuntimeConnectivityReport> {
   const database = await checkDatabaseHealth();
+  const redisUrl = envConfig?.redisUrl ?? (process.env.REDIS_URL?.trim() || undefined);
+  const storageProvider: 'local' | 's3' =
+    envConfig?.storageProvider ?? (process.env.STORAGE_PROVIDER === 's3' ? 's3' : 'local');
+  const mediaStorageRoot =
+    envConfig?.mediaStorageRoot ??
+    path.resolve(process.env.MEDIA_STORAGE_ROOT?.trim() || path.join(process.cwd(), '.storage', 'media'));
 
   let redis: RuntimeConnectivityReport['redis'] = { status: 'unconfigured' };
-  if (envConfig.redisUrl) {
+  if (redisUrl) {
     const start = Date.now();
-    const client = new Redis(envConfig.redisUrl, {
+    const client = new Redis(redisUrl, {
       connectTimeout: 1500,
       maxRetriesPerRequest: 1,
       lazyConnect: true,
@@ -217,10 +244,10 @@ export async function checkRuntimeConnectivity(
   }
 
   let storageStatus: 'up' | 'down' = 'up';
-  if (envConfig.storageProvider === 'local') {
+  if (storageProvider === 'local') {
     try {
-      await fs.mkdir(envConfig.mediaStorageRoot, { recursive: true });
-      await fs.access(envConfig.mediaStorageRoot);
+      await fs.mkdir(mediaStorageRoot, { recursive: true });
+      await fs.access(mediaStorageRoot);
     } catch {
       storageStatus = 'down';
     }
@@ -248,7 +275,7 @@ export async function checkRuntimeConnectivity(
     redis,
     storage: {
       status: storageStatus,
-      provider: envConfig.storageProvider,
+      provider: storageProvider,
     },
   };
 }

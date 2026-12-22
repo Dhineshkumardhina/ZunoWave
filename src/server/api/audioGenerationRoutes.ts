@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { requireFeatureEntitlement } from '../billing/entitlementService.ts';
 import { z } from 'zod';
 import { requireAuth } from '../auth/middleware.ts';
 import {
@@ -101,6 +102,7 @@ const integrateVideoSchema = z.object({
 export function createAudioGenerationRouter(): Router {
   const router = Router({ mergeParams: true });
   router.use(requireAuth, requireWorkspaceContext);
+  router.use(requireFeatureEntitlement('allowVoiceGeneration'));
 
   router.get(
     '/providers',
