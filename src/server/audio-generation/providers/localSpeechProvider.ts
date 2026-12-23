@@ -26,7 +26,7 @@ export class LocalTtsProvider implements SpeechSynthesisProvider {
   readonly providerKey = 'local_tts' as const;
 
   isConfigured(): boolean {
-    return process.platform === 'win32';
+    return process.platform === 'win32' || process.platform === 'linux';
   }
 
   getCapabilities(): VoiceProviderCapabilities {
@@ -43,11 +43,11 @@ export class LocalTtsProvider implements SpeechSynthesisProvider {
   }
 
   async synthesizeSegment(req: SynthesizeSegmentRequest): Promise<SynthesizeSegmentResult> {
-    if (process.platform !== 'win32') {
+    if (process.platform !== 'win32' && process.platform !== 'linux') {
       throw new HttpError(
         503,
         'LOCAL_TTS_UNAVAILABLE',
-        'Local System.Speech synthesis is only available on Windows hosts.'
+        'Local TTS synthesis is only available on Windows or Linux (espeak-ng) hosts.'
       );
     }
 
@@ -58,31 +58,54 @@ export class LocalTtsProvider implements SpeechSynthesisProvider {
     const rate = Math.round((Math.min(2, Math.max(0.5, req.speed)) - 1) * 5);
 
     try {
-      // Pass text & path via environment variables to prevent PowerShell injection
-      const psScript = [
-        'Add-Type -AssemblyName System.Speech',
-        '$s = New-Object System.Speech.Synthesis.SpeechSynthesizer',
-        '$s.Rate = [int]$env:ZW_TTS_RATE',
-        '$s.SetOutputToWaveFile($env:ZW_TTS_OUT)',
-        '$s.Speak($env:ZW_TTS_TEXT)',
-        '$s.Dispose()',
-      ].join('; ');
-      const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+      if (process.platform === 'win32') {
+        // Pass text & path via environment variables to prevent PowerShell injection
+        const psScript = [
+          'Add-Type -AssemblyName System.Speech',
+          '$s = New-Object System.Speech.Synthesis.SpeechSynthesizer',
+          '$s.Rate = [int]$env:ZW_TTS_RATE',
+          '$s.SetOutputToWaveFile($env:ZW_TTS_OUT)',
+          '$s.Speak($env:ZW_TTS_TEXT)',
+          '$s.Dispose()',
+        ].join('; ');
+        const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
 
-      await execFileAsync(
-        'powershell.exe',
-        ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
-        {
-          timeout: 25_000,
-          signal: req.signal,
-          env: {
-            ...process.env,
-            ZW_TTS_TEXT: plainText,
-            ZW_TTS_OUT: wavPath,
-            ZW_TTS_RATE: String(rate),
-          },
+        await execFileAsync(
+          'powershell.exe',
+          ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+          {
+            timeout: 25_000,
+            signal: req.signal,
+            env: {
+              ...process.env,
+              ZW_TTS_TEXT: plainText,
+              ZW_TTS_OUT: wavPath,
+              ZW_TTS_RATE: String(rate),
+            },
+          }
+        );
+      } else {
+        const wpm = Math.round(160 * Math.min(2, Math.max(0.5, req.speed)));
+        try {
+          await execFileAsync('espeak-ng', ['-s', String(wpm), '-w', wavPath, plainText], {
+            timeout: 25_000,
+            signal: req.signal,
+          });
+        } catch {
+          try {
+            await execFileAsync('espeak', ['-s', String(wpm), '-w', wavPath, plainText], {
+              timeout: 25_000,
+              signal: req.signal,
+            });
+          } catch {
+            throw new HttpError(
+              503,
+              'LOCAL_TTS_UNAVAILABLE',
+              'espeak-ng or espeak binary is not installed on this Linux host.'
+            );
+          }
         }
-      );
+      }
 
       if (req.outputFormat === 'MP3') {
         const ffmpegPath = await resolveFfmpegPath();

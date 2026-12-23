@@ -65,12 +65,14 @@ jobs:
         env:
           PGPASSWORD: zunowave_ci_password
         run: |
-          sudo apt-get update && sudo apt-get install -y postgresql-client ffmpeg python3-numpy
+          sudo apt-get update && sudo apt-get install -y postgresql-client ffmpeg python3-numpy espeak-ng
           psql -h 127.0.0.1 -p 5439 -U zunowave -d zunowave_test -f docker/postgres/init.sql
-      - name: Apply Prisma migrations
+      - name: Apply Prisma migrations & seed
         env:
           DATABASE_URL: postgresql://zunowave:zunowave_ci_password@127.0.0.1:5439/zunowave_test?schema=public
-        run: npx prisma migrate deploy
+        run: |
+          npx prisma migrate deploy
+          npm run db:seed
       - name: Run database integration suite
         env:
           DATABASE_URL: postgresql://zunowave:zunowave_ci_password@127.0.0.1:5439/zunowave_test?schema=public&connection_limit=20&pool_timeout=20
@@ -118,12 +120,14 @@ jobs:
         env:
           PGPASSWORD: zunowave_ci_password
         run: |
-          sudo apt-get update && sudo apt-get install -y postgresql-client ffmpeg python3-numpy
+          sudo apt-get update && sudo apt-get install -y postgresql-client ffmpeg python3-numpy espeak-ng
           psql -h 127.0.0.1 -p 5439 -U zunowave -d zunowave_test -f docker/postgres/init.sql
-      - name: Apply Prisma migrations
+      - name: Apply Prisma migrations & seed
         env:
           DATABASE_URL: postgresql://zunowave:zunowave_ci_password@127.0.0.1:5439/zunowave_test?schema=public
-        run: npx prisma migrate deploy
+        run: |
+          npx prisma migrate deploy
+          npm run db:seed
       - run: npm run build
       - run: npx playwright install --with-deps chromium
       - name: Run Playwright E2E suite

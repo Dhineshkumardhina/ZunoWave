@@ -54,7 +54,9 @@ export async function extractMediaMetadata(
 ): Promise<ExtractedMediaMetadata> {
   if (filePath) {
     const probed = await tryFfprobe(filePath);
-    if (probed) return probed;
+    if (probed && (probed.width || probed.durationSec)) {
+      return probed;
+    }
   }
 
   // Deterministic binary header parsing fallback
