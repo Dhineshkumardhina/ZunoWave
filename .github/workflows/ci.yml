@@ -76,12 +76,37 @@ jobs:
           DATABASE_URL: postgresql://zunowave:zunowave_ci_password@127.0.0.1:5439/zunowave_test?schema=public
           REDIS_URL: redis://127.0.0.1:6389
           BETTER_AUTH_SECRET: ci-test-auth-secret-minimum-32-chars-ok
+          MEDIA_SIGNING_SECRET: ci-test-media-secret-minimum-32-chars-ok
+          SOCIAL_TOKEN_ENCRYPTION_KEY: ci-test-social-key-minimum-32-chars-ok
         run: npm run test:db
 
   e2e-browser:
     name: Playwright Browser Tests
     runs-on: ubuntu-latest
     needs: [quality]
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: zunowave
+          POSTGRES_PASSWORD: zunowave_ci_password
+          POSTGRES_DB: zunowave_test
+        ports:
+          - 5439:5432
+        options: >-
+          --health-cmd "pg_isready -U zunowave -d zunowave_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6389:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -89,8 +114,26 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: Initialize restricted app role
+        env:
+          PGPASSWORD: zunowave_ci_password
+        run: |
+          sudo apt-get update && sudo apt-get install -y postgresql-client
+          psql -h 127.0.0.1 -p 5439 -U zunowave -d zunowave_test -f docker/postgres/init.sql
+      - name: Apply Prisma migrations
+        env:
+          DATABASE_URL: postgresql://zunowave:zunowave_ci_password@127.0.0.1:5439/zunowave_test?schema=public
+        run: npx prisma migrate deploy
+      - run: npm run build
       - run: npx playwright install --with-deps chromium
-      - run: npm run test:e2e
+      - name: Run Playwright E2E suite
+        env:
+          DATABASE_URL: postgresql://zunowave:zunowave_ci_password@127.0.0.1:5439/zunowave_test?schema=public
+          REDIS_URL: redis://127.0.0.1:6389
+          BETTER_AUTH_SECRET: ci-test-auth-secret-minimum-32-chars-ok
+          MEDIA_SIGNING_SECRET: ci-test-media-secret-minimum-32-chars-ok
+          SOCIAL_TOKEN_ENCRYPTION_KEY: ci-test-social-key-minimum-32-chars-ok
+        run: npm run test:e2e
 
   secret-and-iac-scan:
     name: Secret Scan & Terraform Validation
