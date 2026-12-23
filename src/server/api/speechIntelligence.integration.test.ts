@@ -84,31 +84,39 @@ describe('Phase 6C Speech Intelligence Integration Tests', () => {
     });
     workspaceB = ((await wsResB.json()) as { workspace: { id: string } }).workspace.id;
 
-    // Generate real spoken WAV via Windows System.Speech, append 0.8s silence, and mux into MP4
+    // Generate real spoken WAV via Windows System.Speech or Linux espeak-ng, append 0.8s silence, and mux into MP4
     const ffmpeg = await resolveFfmpegPath();
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'zunowave-p6c-seed-'));
     try {
       const speechWav = path.join(tmpDir, 'speech.wav');
-      const psScript = [
-        'Add-Type -AssemblyName System.Speech',
-        '$s = New-Object System.Speech.Synthesis.SpeechSynthesizer',
-        '$s.SetOutputToWaveFile($env:ZW_STT_SEED)',
-        '$s.Speak($env:ZW_STT_REF)',
-        '$s.Dispose()',
-      ].join('; ');
-      await execFileAsync(
-        'powershell.exe',
-        [
-          '-NoProfile',
-          '-NonInteractive',
-          '-EncodedCommand',
-          Buffer.from(psScript, 'utf16le').toString('base64'),
-        ],
-        {
-          env: { ...process.env, ZW_STT_SEED: speechWav, ZW_STT_REF: referenceTranscript },
-          timeout: 20_000,
-        }
-      );
+      if (process.platform === 'win32') {
+        const psScript = [
+          'Add-Type -AssemblyName System.Speech',
+          '$s = New-Object System.Speech.Synthesis.SpeechSynthesizer',
+          '$s.SetOutputToWaveFile($env:ZW_STT_SEED)',
+          '$s.Speak($env:ZW_STT_REF)',
+          '$s.Dispose()',
+        ].join('; ');
+        await execFileAsync(
+          'powershell.exe',
+          [
+            '-NoProfile',
+            '-NonInteractive',
+            '-EncodedCommand',
+            Buffer.from(psScript, 'utf16le').toString('base64'),
+          ],
+          {
+            env: { ...process.env, ZW_STT_SEED: speechWav, ZW_STT_REF: referenceTranscript },
+            timeout: 20_000,
+          }
+        );
+      } else {
+        await execFileAsync(
+          'espeak-ng',
+          ['-w', speechWav, referenceTranscript],
+          { timeout: 20_000 }
+        );
+      }
 
       const paddedWav = path.join(tmpDir, 'speech_with_silence.wav');
       await execFileAsync(ffmpeg, [
