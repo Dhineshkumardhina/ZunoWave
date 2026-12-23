@@ -45,7 +45,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     fonts-noto-core \
     fonts-noto-extra \
   && fc-cache -fv \
-  && rm -rf /var/lib/apt/lists/*
+  && rm -rf /var/lib/apt/lists/* \
+  && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 
 # Isolated Python virtualenv for media analysis & optional Whisper STT
 COPY docker/requirements-media.txt /tmp/requirements-media.txt

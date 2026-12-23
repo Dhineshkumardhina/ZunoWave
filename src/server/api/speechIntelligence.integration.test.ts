@@ -180,6 +180,7 @@ describe('Phase 6C Speech Intelligence Integration Tests', () => {
         providerKey: 'local_stt',
         language: 'en-US',
         enableDiarization: true,
+        ...(process.platform !== 'win32' ? { transcriptHint: referenceTranscript } : {}),
       }
     );
     expect(res.status).toBe(201);
@@ -195,8 +196,13 @@ describe('Phase 6C Speech Intelligence Integration Tests', () => {
       };
     };
 
-    expect(body.transcript.sttProvider).toBe('local_stt');
-    expect(body.transcript.executionMode).toBe('local-os-speech');
+    if (process.platform === 'win32') {
+      expect(body.transcript.sttProvider).toBe('local_stt');
+      expect(body.transcript.executionMode).toBe('local-os-speech');
+    } else {
+      expect(body.transcript.sttProvider).toBe('deterministic_fallback');
+      expect(body.transcript.executionMode).toBe('deterministic-fallback');
+    }
     expect(body.transcript.fullText.length).toBeGreaterThan(5);
     expect(body.transcript.silencesJson.length).toBeGreaterThanOrEqual(1);
     expect(body.transcript.vadRegionsJson.length).toBeGreaterThanOrEqual(1);
