@@ -142,7 +142,7 @@ export const SettingsPage: React.FC = () => {
             {[
               { name: 'Gemini Server API', note: 'Server-side endpoint wired at /api/ai/*', state: 'Env Key Required' },
               { name: 'FFmpeg Video Worker', note: 'Interface ready in videoProcessingService', state: 'Pending Backend' },
-              { name: 'Audio DSP & TTS Worker', note: 'Interface ready in audioProcessingService', state: 'Pending Backend' },
+              { name: 'Audio DSP & TTS Worker', note: 'Server-side endpoints wired at /api/v1/workspaces/:id/audio-generation & /speech-intelligence', state: 'Operational' },
               { name: 'Social OAuth Connectors', note: 'YouTube, IG, LinkedIn, TikTok, FB', state: 'Not Connected' },
             ].map((intg) => (
               <div
