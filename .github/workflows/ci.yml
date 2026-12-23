@@ -65,7 +65,7 @@ jobs:
         env:
           PGPASSWORD: zunowave_ci_password
         run: |
-          sudo apt-get update && sudo apt-get install -y postgresql-client
+          sudo apt-get update && sudo apt-get install -y postgresql-client ffmpeg python3-numpy
           psql -h 127.0.0.1 -p 5439 -U zunowave -d zunowave_test -f docker/postgres/init.sql
       - name: Apply Prisma migrations
         env:
@@ -73,7 +73,7 @@ jobs:
         run: npx prisma migrate deploy
       - name: Run database integration suite
         env:
-          DATABASE_URL: postgresql://zunowave:zunowave_ci_password@127.0.0.1:5439/zunowave_test?schema=public
+          DATABASE_URL: postgresql://zunowave:zunowave_ci_password@127.0.0.1:5439/zunowave_test?schema=public&connection_limit=20&pool_timeout=20
           REDIS_URL: redis://127.0.0.1:6389
           BETTER_AUTH_SECRET: ci-test-auth-secret-minimum-32-chars-ok
           MEDIA_SIGNING_SECRET: ci-test-media-secret-minimum-32-chars-ok
@@ -114,11 +114,11 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - name: Initialize restricted app role
+      - name: Initialize restricted app role & media tools
         env:
           PGPASSWORD: zunowave_ci_password
         run: |
-          sudo apt-get update && sudo apt-get install -y postgresql-client
+          sudo apt-get update && sudo apt-get install -y postgresql-client ffmpeg python3-numpy
           psql -h 127.0.0.1 -p 5439 -U zunowave -d zunowave_test -f docker/postgres/init.sql
       - name: Apply Prisma migrations
         env:
@@ -185,7 +185,7 @@ jobs:
           load: true
           tags: zunowave-${{ matrix.target }}:ci-${{ github.sha }}
       - name: Scan image with Trivy
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: zunowave-${{ matrix.target }}:ci-${{ github.sha }}
           format: table

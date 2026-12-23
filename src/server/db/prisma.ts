@@ -70,12 +70,15 @@ export async function withTenantDb<T>(
     throw new Error('Invalid workspace identifier for tenant-scoped database context.');
   }
 
-  return prisma.$transaction(async (tx) => {
-    await tx.$executeRaw`SET LOCAL ROLE zunowave_app`;
-    await tx.$executeRaw`SELECT set_config('app.current_workspace_id', ${workspaceId}, true)`;
-    await tx.$executeRaw`SELECT set_config('app.scoped_client_label', ${scopedClientLabel}, true)`;
-    return fn(tx);
-  });
+  return prisma.$transaction(
+    async (tx) => {
+      await tx.$executeRaw`SET LOCAL ROLE zunowave_app`;
+      await tx.$executeRaw`SELECT set_config('app.current_workspace_id', ${workspaceId}, true)`;
+      await tx.$executeRaw`SELECT set_config('app.scoped_client_label', ${scopedClientLabel}, true)`;
+      return fn(tx);
+    },
+    { maxWait: 15_000, timeout: 15_000 }
+  );
 }
 
 export interface DatabaseRoleSecurityStatus {
